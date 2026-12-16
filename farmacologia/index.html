@@ -86,16 +86,18 @@ function pickTest(mode,stats){
     if(mode==="adaptive"){const s=stats[q.qid];if(s){let m=1+0.75*Math.min(s.wrong,4);if(s.streak===0&&s.wrong>0)m*=1.6;m/=Math.pow(1+s.streak,1.3);w*=Math.min(8,Math.max(0.08,m))}}
     return{q,w,t:toks(q.text)};
   });
-  const out=[],used=new Set();
+  const out=[],used=new Set(),rej=[];
   while(out.length<n&&pool.length){
     let tot=pool.reduce((a,p)=>a+p.w,0),r=Math.random()*tot,k=0;
     for(;k<pool.length-1;k++){r-=pool[k].w;if(r<=0)break}
     const c=pool.splice(k,1)[0];
     if(c.q.dup_group&&used.has(c.q.dup_group))continue;
-    if(out.some(o=>sim(o.t,c.t)>=0.75))continue;
+    if(out.some(o=>sim(o.t,c.t)>=0.75)){rej.push(c);continue}
     if(c.q.dup_group)used.add(c.q.dup_group);
     out.push(c);
   }
+  // se i quasi-duplicati hanno lasciato il test incompleto, si completa (mai due della stessa dup_group)
+  for(const c of rej){if(out.length>=n)break;if(c.q.dup_group&&used.has(c.q.dup_group))continue;if(c.q.dup_group)used.add(c.q.dup_group);out.push(c)}
   return out.map(c=>prep(c.q));
 }
 const REF=/(\btutte\b|\bnessun[ao]?\b|\bentrambe\b|\bprecedent|\bsuddett|\bsopra\b|\bprime due|\bultime due|\bsolo [a-d]\b|\b[a-d]\s*(e|ed|\+|,|&|o|oppure)\s*[a-d]\b|^\s*[a-d]\s*[\)\.:]|\b(risposte?|opzion[ei]|alternativ[ae])\s+[a-d]\b)/i;
