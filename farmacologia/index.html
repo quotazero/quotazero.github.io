@@ -10,7 +10,7 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 .wrap{max-width:640px;margin:0 auto;padding:16px 16px 110px}
-h1{font-size:22px;margin:8px 0 4px}h2{font-size:18px;margin:0 0 8px}
+h1{font-size:22px;margin:8px 0 4px}h2{font-size:18px;margin:0 0 8px}h3{font-size:16px;margin:14px 0 6px}
 .mu{color:var(--mu);font-size:14px}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin:12px 0}
 button{font:inherit;cursor:pointer}
@@ -33,13 +33,16 @@ input[type=text]{font:inherit;width:100%;padding:12px;border:1px solid var(--bd)
 .nav .in{max-width:640px;margin:0 auto;display:flex;gap:10px}
 .dots{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:10px 0}
 .dot{padding:10px 0;border-radius:10px;border:1px solid var(--bd);background:#fff;font-weight:600;color:var(--mu)}
-.dot.a{background:var(--prl);color:var(--pr);border-color:var(--pr)}.dot.c{outline:2px solid var(--tx)}
+.dot.a{background:var(--prl);color:var(--pr);border-color:var(--pr)}
 .big{font-size:56px;font-weight:800;line-height:1}.pass{color:var(--ok)}.fail{color:var(--ko)}
 .tag{display:inline-block;font-size:12px;background:var(--prl);color:var(--pr);border-radius:20px;padding:2px 9px;margin-bottom:6px}
 .modal{position:fixed;inset:0;background:rgba(15,23,42,.5);display:flex;align-items:center;justify-content:center;padding:20px;z-index:20}
 .modal .card{max-width:420px;width:100%}
-.exp{font-size:14px;color:var(--mu);margin-top:6px}
-.hide{display:none}
+.exp{font-size:15px;margin-top:10px;padding:10px;border-radius:10px;background:var(--bg)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kpi{background:var(--bg);border-radius:10px;padding:10px;text-align:center}.kpi b{display:block;font-size:22px}
+.hb{height:8px;border-radius:6px;background:#dde3ef;overflow:hidden;margin:3px 0 8px}.hb i{display:block;height:100%}
+.sp{height:10px}
 </style>
 </head>
 <body>
@@ -48,128 +51,207 @@ input[type=text]{font:inherit;width:100%;padding:12px;border:1px solid var(--bd)
 const SB="https://kiqumfsqcaukxazobszm.supabase.co",KEY="sb_publishable_9YiJUA45r62HfT5KTidEdw_N0QICtoC";
 const H={apikey:KEY,Authorization:"Bearer "+KEY,"Content-Type":"application/json"};
 const $=s=>document.querySelector(s),app=$("#app"),L="ABCD";
+const TESTMODE=new URLSearchParams(location.search).get("test")==="1";
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const ls={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
-let sim=null,st=null,cur=0,tick=null;
-const FB=new URLSearchParams(location.search).get("exam")!=="1"; // feedback immediato (modalità studio); ?exam=1 = modalità esame
+const uid=()=>(crypto.randomUUID?crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,c=>{const r=Math.random()*16|0;return(c=="x"?r:(r&3|8)).toString(16)}));
+const sk=n=>String(n||"").trim().toLowerCase();
+const MODES={
+ adaptive:{name:"Allenamento adattivo",desc:"Più domande frequenti all'esame e quelle che sbagli di più. Correzione immediata.",train:true},
+ train:{name:"Allenamento",desc:"Domande pesate sulla frequenza storica. Correzione immediata.",train:true},
+ exam:{name:"Simulazione reale",desc:"30 domande, 25 minuti, correzione solo alla fine.",train:false}};
+let CFG={n_questions:30,exam_minutes:25,pass_score:18},BANK=[],T=null,cur=0,tick=null;
 
+async function rpc(fn,args){const r=await fetch(SB+"/rest/v1/rpc/"+fn,{method:"POST",headers:H,body:JSON.stringify(args||{})});if(!r.ok)throw new Error(fn+" "+r.status);return r.json()}
+async function loadBank(){const r=await rpc("quiz_bank",{p_test:TESTMODE});BANK=r.questions||[];const s=r.settings||{};CFG={n_questions:+s.n_questions||30,exam_minutes:+s.exam_minutes||25,pass_score:+s.pass_score||18}}
+async function post(path,body,prefer){const r=await fetch(SB+"/rest/v1/"+path,{method:"POST",headers:{...H,Prefer:prefer||"return=minimal"},body:JSON.stringify(body)});if(!r.ok&&r.status!==409)throw new Error(r.status)}
+const sendAnswers=a=>post("quiz_answers?on_conflict=attempt_id,qid",a,"resolution=ignore-duplicates,return=minimal");
+const sendAttempt=r=>post("quiz_attempts",{id:r.attempt_id,simulation_id:"banca",simulation_title:MODES[r.mode].name,mode:r.mode,student:r.student,started_at:r.started_at,submitted_at:r.submitted_at,seconds_spent:r.seconds_spent,score:r.score,max_score:r.max_score,passed:r.passed,payload:r});
+async function queue(kind,fn,obj){try{await fn(obj)}catch(e){const p=ls.get(kind)||[];p.push(obj);ls.set(kind,p)}}
+async function flushPending(){
+  for(const [k,fn] of [["pendA",sendAnswers],["pendT",sendAttempt]]){const p=ls.get(k)||[];if(!p.length)continue;const rest=[];for(const o of p){try{await fn(o)}catch(e){rest.push(o)}}ls.set(k,rest)}
+}
+
+/* ---------- selezione ponderata ---------- */
+const STOP=new Set("quale quali della delle dello degli sono viene essere questo questa quanto come cosa dell dal dei nel nella nelle negli tra fra per che non con".split(" "));
+const toks=t=>new Set(String(t).toLowerCase().replace(/[^a-zàèéìòù0-9 ]/g," ").split(/\s+/).filter(w=>w.length>3&&!STOP.has(w)));
+function sim(a,b){if(!a.size||!b.size)return 0;let i=0;a.forEach(x=>{if(b.has(x))i++});return i/(a.size+b.size-i)}
+function pickTest(mode,stats){
+  const n=CFG.n_questions;
+  const eff=BANK.map(q=>+(q.weight??q.frequency??1)||0);
+  const mean=eff.reduce((a,b)=>a+b,0)/(eff.length||1)||1;
+  const floor=Math.max(0.1*mean,0.01);
+  let pool=BANK.map((q,i)=>{
+    let w=Math.max(eff[i],floor);
+    if(mode==="adaptive"){const s=stats[q.qid];if(s){let m=1+0.75*Math.min(s.wrong,4);if(s.streak===0&&s.wrong>0)m*=1.6;m/=Math.pow(1+s.streak,1.3);w*=Math.min(8,Math.max(0.08,m))}}
+    return{q,w,t:toks(q.text)};
+  });
+  const out=[],used=new Set();
+  while(out.length<n&&pool.length){
+    let tot=pool.reduce((a,p)=>a+p.w,0),r=Math.random()*tot,k=0;
+    for(;k<pool.length-1;k++){r-=pool[k].w;if(r<=0)break}
+    const c=pool.splice(k,1)[0];
+    if(c.q.dup_group&&used.has(c.q.dup_group))continue;
+    if(out.some(o=>sim(o.t,c.t)>=0.75))continue;
+    if(c.q.dup_group)used.add(c.q.dup_group);
+    out.push(c);
+  }
+  return out.map(c=>prep(c.q));
+}
+const REF=/(\btutte\b|\bnessun[ao]?\b|\bentrambe\b|\bprecedent|\bsuddett|\bsopra\b|\bprime due|\bultime due|\bsolo [a-d]\b|\b[a-d]\s*(e|ed|\+|,|&|o|oppure)\s*[a-d]\b|^\s*[a-d]\s*[\)\.:]|\b(risposte?|opzion[ei]|alternativ[ae])\s+[a-d]\b)/i;
+function prep(q){
+  let idx=q.options.map((_,i)=>i);
+  const noShuf=q.shuffle_ok===false||q.options.some(o=>REF.test(o))||/\b(risposte?|opzion[ei]|alternativ[ae])\s+[a-d]\b/i.test(q.text);
+  if(!noShuf)for(let i=idx.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[idx[i],idx[j]]=[idx[j],idx[i]]}
+  const validated=q.validation==="validated";
+  return{qid:q.qid,text:q.text,topic:q.topic||"",options:idx.map(i=>q.options[i]),correct:idx.indexOf(q.correct),explanation:validated?(q.explanation||""):"",validated,source:q.source||"",pick:null,sel:null,locked:false};
+}
+
+/* ---------- home ---------- */
 async function home(){
-  clearInterval(tick);
-  app.innerHTML=`<h1>Simulatore d'esame</h1><p class="mu">Caricamento…</p>`;
-  retryPending();
-  let sims;
-  try{
-    const r=await fetch(SB+"/rest/v1/quiz_simulations?select=id,title,subject,duration_min,pass_score,questions,created_at&order=created_at.desc",{headers:H});
-    sims=await r.json();if(!Array.isArray(sims))throw 0;
-  }catch(e){app.innerHTML=`<h1>Simulatore d'esame</h1><div class="card">Connessione non disponibile. Controlla internet e ricarica la pagina.</div>`;return}
-  const want=new URLSearchParams(location.search).get("s");
-  if(want){const s=sims.find(x=>x.id===want);if(s)return intro(s)}
-  app.innerHTML=`<h1>Simulatore d'esame</h1><p class="mu">Scegli la simulazione.</p>`+(sims.length?sims.map(s=>{
-    const done=(ls.get("done:"+s.id)||null);
-    return `<div class="card"><h2>${esc(s.title)}</h2><div class="mu">${esc(s.subject||"")} · ${s.questions.length} domande · ${s.duration_min} min · soglia ${s.pass_score}/${s.questions.length}${done?` · ultimo punteggio ${done.score}/${done.max}`:""}</div><div style="height:10px"></div><button class="btn" data-id="${esc(s.id)}">${done?"Rifai":"Inizia"}</button></div>`}).join(""):`<div class="card">Nessuna simulazione disponibile al momento.</div>`);
-  app.querySelectorAll("button[data-id]").forEach(b=>b.onclick=()=>intro(sims.find(x=>x.id===b.dataset.id)));
-}
-function intro(s){
-  sim=s;
-  const saved=ls.get("run:"+s.id);
+  clearInterval(tick);T=null;
+  const run=ls.get("run");
   const name=ls.get("name")||"Michela";
-  app.innerHTML=`<h1>${esc(s.title)}</h1><div class="card"><div class="mu">${esc(s.subject||"")}</div>
-  <p>${s.questions.length} domande a risposta singola · timer indicativo ${s.duration_min} minuti · superamento con ${s.pass_score}/${s.questions.length}.<br>${FB?"Dopo ogni risposta vedi subito se è corretta e qual è quella giusta (la risposta poi resta bloccata).":"Puoi cambiare le risposte fino alla consegna. Nessun suggerimento durante la prova."}</p>
-  <label class="mu">Nome</label><input type="text" id="nm" value="${esc(name)}" autocomplete="off">
-  ${saved?`<button class="btn" id="res">Riprendi la prova in corso</button><div style="height:8px"></div><button class="btn ghost" id="go">Ricomincia da capo</button>`:`<button class="btn" id="go">Inizia</button>`}
-  <div style="height:8px"></div><button class="btn ghost" id="bk">Indietro</button></div>`;
+  app.innerHTML=`<h1>Simulatore d'esame</h1><p class="mu">Farmacologia generale${TESTMODE?" · MODALITÀ TEST":""}</p>
+  <div class="card"><label class="mu">Nome</label><input type="text" id="nm" value="${esc(name)}" autocomplete="off">
+  ${run?`<button class="btn sec" id="res">Riprendi: ${esc(MODES[run.mode].name)} (${run.cur+1}/${run.q.length})</button><div class="sp"></div>`:""}
+  <button class="btn" data-m="adaptive">Nuovo test · ${MODES.adaptive.name}</button><div class="mu" style="margin:4px 0 12px">${MODES.adaptive.desc}</div>
+  <button class="btn sec" data-m="train">${MODES.train.name}</button><div class="mu" style="margin:4px 0 12px">${MODES.train.desc}</div>
+  <button class="btn sec" data-m="exam">${MODES.exam.name}</button><div class="mu" style="margin:4px 0 12px">${MODES.exam.desc}</div>
+  <button class="btn ghost" id="dash">La mia preparazione</button><div id="msg" class="mu" style="margin-top:8px"></div></div>`;
   const nm=()=>{const v=$("#nm").value.trim()||"Michela";ls.set("name",v);return v};
-  $("#go").onclick=()=>{ls.del("run:"+s.id);start(nm())};
-  if(saved)$("#res").onclick=()=>{st=saved;st.student=nm();cur=st.cur||0;run()};
-  $("#bk").onclick=()=>{history.replaceState(null,"",location.pathname);home()};
+  document.querySelectorAll("button[data-m]").forEach(b=>b.onclick=()=>startTest(b.dataset.m,nm()));
+  $("#dash").onclick=()=>dashboard(nm());
+  if(run)$("#res").onclick=()=>{T=run;T.student=nm();cur=T.cur||0;runTest()};
+  flushPending();
 }
-function start(student){
-  st={student,sid:sim.id,started:new Date().toISOString(),t0:Date.now(),ans:Array(sim.questions.length).fill(null),cur:0};
-  cur=0;save();run();
+async function startTest(mode,student){
+  const msg=$("#msg")||(app.innerHTML=`<h1>Simulatore d'esame</h1><div class="card"><div id="msg" class="mu"></div><div class="sp"></div><button class="btn ghost" id="hm2">Home</button></div>`,$("#hm2").onclick=home,$("#msg"));msg.textContent="Preparo il test…";
+  try{
+    await loadBank();
+    if(!BANK.length){msg.textContent="La banca dati è vuota o non ci sono ancora domande validate.";return}
+    let stats={};
+    if(mode==="adaptive"){try{(await rpc("quiz_qstats",{p_student:student})).forEach(s=>stats[s.qid]=s)}catch(e){}}
+    const q=pickTest(mode,stats);
+    T={id:uid(),mode,student,started:new Date().toISOString(),t0:Date.now(),q,cur:0};cur=0;save();runTest();
+  }catch(e){msg.textContent="Connessione non disponibile. Controlla internet e riprova."}
 }
-const save=()=>{st.cur=cur;ls.set("run:"+sim.id,st)};
+const save=()=>{T.cur=cur;ls.set("run",T)};
 function fmt(sec){const m=Math.floor(Math.abs(sec)/60),s=Math.abs(sec)%60;return (sec<0?"+":"")+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")}
-function run(){
+
+/* ---------- svolgimento ---------- */
+function runTest(){
   clearInterval(tick);
-  const n=sim.questions.length;
+  const train=MODES[T.mode].train;
   app.innerHTML=`<div class="top"><div class="row"><b id="pg"></b><span class="timer" id="tm"></span></div><div class="bar"><i id="pb"></i></div></div><div id="body"></div>
-  <div class="nav"><div class="in"><button class="btn ghost" id="pv" style="flex:1">‹ Indietro</button><button class="btn sec" id="ov" style="flex:1">Elenco</button><button class="btn" id="nx" style="flex:1">Avanti ›</button></div></div>`;
-  $("#pv").onclick=()=>{cur=Math.max(0,cur-1);draw()};
-  $("#nx").onclick=()=>{if(cur<n-1){cur++;draw()}else overview()};
-  $("#ov").onclick=overview;
-  const upd=()=>{const left=sim.duration_min*60-Math.round((Date.now()-st.t0)/1000);const t=$("#tm");if(t){t.textContent=left>=0?fmt(left):"Tempo scaduto "+fmt(left);t.classList.toggle("late",left<0)}};
-  upd();tick=setInterval(upd,1000);draw();
+  <div class="nav"><div class="in">${train?`<button class="btn" id="nx">Conferma</button>`:`<button class="btn ghost" id="pv" style="flex:1">‹ Indietro</button><button class="btn sec" id="ov" style="flex:1">Elenco</button><button class="btn" id="nx" style="flex:1">Avanti ›</button>`}</div></div>`;
+  const upd=()=>{const el=Math.round((Date.now()-T.t0)/1000),t=$("#tm");if(!t)return;if(train)t.textContent=fmt(el);else{const left=CFG.exam_minutes*60-el;t.textContent=left>=0?fmt(left):"Tempo scaduto "+fmt(left);t.classList.toggle("late",left<0)}};
+  upd();tick=setInterval(upd,1000);
+  train?drawTrain():(()=>{$("#pv").onclick=()=>{cur=Math.max(0,cur-1);drawExam()};$("#nx").onclick=()=>{if(cur<T.q.length-1){cur++;drawExam()}else overview()};$("#ov").onclick=overview;drawExam()})();
 }
-function draw(){
-  const n=sim.questions.length,q=sim.questions[cur];
-  $("#pg").textContent=`Domanda ${cur+1} di ${n} · risposte ${st.ans.filter(a=>a!==null).length}/${n}`;
-  $("#pb").style.width=(st.ans.filter(a=>a!==null).length/n*100)+"%";
-  $("#nx").textContent=cur===n-1?"Riepilogo":"Avanti ›";
-  $("#pv").disabled=cur===0;
-  const a=st.ans[cur],lock=FB&&a!==null;
-  const cls=i=>lock?(i===q.correct?"ok":(i===a?"ko":"")):(a===i?"sel":"");
-  $("#body").innerHTML=`<div class="card">${q.topic?`<span class="tag">${esc(q.topic)}</span>`:""}<div class="q">${esc(q.text)}</div>${q.options.map((o,i)=>`<button class="opt ${cls(i)}" data-i="${i}"><b>${L[i]}</b><span>${esc(o)}</span></button>`).join("")}${lock?`<div class="exp" style="font-size:15px"><b class="${a===q.correct?"pass":"fail"}">${a===q.correct?"Corretto ✓":"Sbagliato ✗ — la risposta giusta è la "+L[q.correct]}</b>${q.explanation?`<div style="margin-top:6px">${esc(q.explanation)}</div>`:""}</div>`:""}</div>`;
-  $("#body").querySelectorAll(".opt").forEach(b=>b.onclick=()=>{if(lock)return;const i=+b.dataset.i;st.ans[cur]=(FB||st.ans[cur]!==i)?i:null;save();draw()});
+function optsHtml(q,mode){ // mode: pick | fb
+  return q.options.map((o,i)=>{let c="";if(q.locked)c=i===q.correct?"ok":(i===q.sel?"ko":"");else if((mode==="exam"?q.sel:q.pick)===i)c="sel";
+    return `<button class="opt ${c}" data-i="${i}"><b>${L[i]}</b><span>${esc(o)}</span></button>`}).join("");
+}
+function feedback(q){
+  const okk=q.sel===q.correct;
+  return `<div class="exp"><b class="${okk?"pass":"fail"}">${okk?"Corretto ✓":"Sbagliato ✗ — la risposta giusta è la "+L[q.correct]+": "+esc(q.options[q.correct])}</b>${q.explanation?`<div style="margin-top:6px">${esc(q.explanation)}</div>`:""}${q.validated?"":`<div class="mu" style="margin-top:6px">Soluzione preliminare, ancora in verifica.</div>`}</div>`;
+}
+function drawTrain(){
+  const n=T.q.length,q=T.q[cur];
+  $("#pg").textContent=`Domanda ${cur+1} di ${n}`;$("#pb").style.width=(cur/n*100)+"%";
+  $("#body").innerHTML=`<div class="card">${q.topic?`<span class="tag">${esc(q.topic)}</span>`:""}<div class="q">${esc(q.text)}</div>${optsHtml(q,"pick")}${q.locked?feedback(q):""}</div>`;
+  const nx=$("#nx");
+  nx.disabled=!q.locked&&q.pick===null;
+  nx.textContent=q.locked?(cur===n-1?"Concludi e vedi il risultato":"Avanti ›"):"Conferma";
+  $("#body").querySelectorAll(".opt").forEach(b=>b.onclick=()=>{if(q.locked)return;q.pick=+b.dataset.i;save();drawTrain()});
+  nx.onclick=()=>{
+    if(!q.locked){q.sel=q.pick;q.locked=true;save();
+      queue("pendA",sendAnswers,[{student:sk(T.student),qid:q.qid,attempt_id:T.id,mode:T.mode,selected_text:q.options[q.sel],correct:q.sel===q.correct}]);drawTrain()}
+    else if(cur<n-1){cur++;save();drawTrain();scrollTo(0,0)}
+    else finish();
+  };
+}
+function drawExam(){
+  const n=T.q.length,q=T.q[cur],done=T.q.filter(x=>x.sel!==null).length;
+  $("#pg").textContent=`Domanda ${cur+1} di ${n} · risposte ${done}/${n}`;$("#pb").style.width=(done/n*100)+"%";
+  $("#nx").textContent=cur===n-1?"Riepilogo":"Avanti ›";$("#nx").disabled=false;$("#pv").disabled=cur===0;
+  $("#body").innerHTML=`<div class="card">${q.topic?`<span class="tag">${esc(q.topic)}</span>`:""}<div class="q">${esc(q.text)}</div>${optsHtml(q,"exam")}</div>`;
+  $("#body").querySelectorAll(".opt").forEach(b=>b.onclick=()=>{const i=+b.dataset.i;q.sel=(q.sel===i?null:i);save();drawExam()});
   scrollTo(0,0);save();
 }
 function overview(){
-  const n=sim.questions.length,un=st.ans.filter(a=>a===null).length;
+  const n=T.q.length,un=T.q.filter(x=>x.sel===null).length;
   $("#body").innerHTML=`<div class="card"><h2>Riepilogo</h2><div class="mu">${un?`Domande senza risposta: ${un}. Tocca un numero per tornarci.`:"Hai risposto a tutte le domande."}</div>
-  <div class="dots">${st.ans.map((a,i)=>`<button class="dot ${a!==null?"a":""}" ${FB&&a!==null?`style="background:${a===sim.questions[i].correct?"#e7f7ed;color:#16a34a;border-color:#16a34a":"#fdecec;color:#dc2626;border-color:#dc2626"}"`:""} data-i="${i}">${i+1}</button>`).join("")}</div>
-  <button class="btn" id="sub">Consegna</button></div>`;
+  <div class="dots">${T.q.map((x,i)=>`<button class="dot ${x.sel!==null?"a":""}" data-i="${i}">${i+1}</button>`).join("")}</div><button class="btn" id="sub">Consegna</button></div>`;
   $("#pg").textContent="Riepilogo";$("#nx").disabled=true;
-  $("#body").querySelectorAll(".dot").forEach(b=>b.onclick=()=>{cur=+b.dataset.i;$("#nx").disabled=false;draw()});
+  $("#body").querySelectorAll(".dot").forEach(b=>b.onclick=()=>{cur=+b.dataset.i;drawExam()});
   $("#sub").onclick=()=>{
     const m=document.createElement("div");m.className="modal";
-    m.innerHTML=`<div class="card"><h2>Consegnare la prova?</h2><p>${un?`Hai ${un} domande senza risposta (contano come errate).`:"Hai risposto a tutte le domande."} Dopo la consegna non potrai più modificare.</p><button class="btn" id="y">Sì, consegna</button><div style="height:8px"></div><button class="btn ghost" id="n">Torna alla prova</button></div>`;
-    document.body.appendChild(m);$("#n").onclick=()=>{m.remove();$("#nx").disabled=false};$("#y").onclick=()=>{m.remove();submit()};
+    m.innerHTML=`<div class="card"><h2>Consegnare la prova?</h2><p>${un?`Hai ${un} domande senza risposta (contano come errate).`:"Hai risposto a tutte le domande."} Dopo la consegna non potrai più modificare.</p><button class="btn" id="y">Sì, consegna</button><div class="sp"></div><button class="btn ghost" id="n">Torna alla prova</button></div>`;
+    document.body.appendChild(m);$("#n").onclick=()=>{m.remove();$("#nx").disabled=false};$("#y").onclick=()=>{m.remove();finish()};
   };
 }
+
+/* ---------- consegna e risultato ---------- */
 function buildResult(){
-  const secs=Math.round((Date.now()-st.t0)/1000);
-  const items=sim.questions.map((q,i)=>{const sel=st.ans[i];return{n:i+1,topic:q.topic||"",question:q.text,options:q.options,selected:sel===null?null:L[sel],selected_text:sel===null?null:q.options[sel],correct:L[q.correct],correct_text:q.options[q.correct],outcome:sel===null?"non risposta":(sel===q.correct?"corretta":"errata")}});
+  const items=T.q.map((q,i)=>{const s=q.sel;return{n:i+1,qid:q.qid,topic:q.topic,question:q.text,options:q.options,selected:s===null?null:L[s],selected_text:s===null?null:q.options[s],correct:L[q.correct],correct_text:q.options[q.correct],outcome:s===null?"non risposta":(s===q.correct?"corretta":"errata"),validation:q.validated?"validated":"not_validated",source:q.source}});
   const score=items.filter(x=>x.outcome==="corretta").length;
-  return{simulation_id:sim.id,simulation_title:sim.title,student:st.student,started_at:st.started,submitted_at:new Date().toISOString(),seconds_spent:secs,score,max_score:items.length,pass_score:sim.pass_score,passed:score>=sim.pass_score,items};
+  return{attempt_id:T.id,mode:T.mode,mode_name:MODES[T.mode].name,student:T.student,started_at:T.started,submitted_at:new Date().toISOString(),seconds_spent:Math.round((Date.now()-T.t0)/1000),score,max_score:items.length,pass_score:CFG.pass_score,passed:score>=CFG.pass_score,items};
 }
-async function send(r){
-  const body={simulation_id:r.simulation_id,simulation_title:r.simulation_title,student:r.student,started_at:r.started_at,submitted_at:r.submitted_at,seconds_spent:r.seconds_spent,score:r.score,max_score:r.max_score,passed:r.passed,payload:r};
-  const res=await fetch(SB+"/rest/v1/quiz_attempts",{method:"POST",headers:{...H,Prefer:"return=minimal"},body:JSON.stringify(body)});
-  if(!res.ok)throw new Error(res.status);
-}
-async function retryPending(){
-  const p=ls.get("pending")||[];if(!p.length)return;
-  const rest=[];for(const r of p){try{await send(r)}catch(e){rest.push(r)}}
-  ls.set("pending",rest);
-}
-async function submit(){
+async function finish(){
   clearInterval(tick);
-  const r=buildResult();
-  ls.del("run:"+sim.id);ls.set("done:"+sim.id,{score:r.score,max:r.max_score});
-  let sent=true;
-  try{await send(r)}catch(e){sent=false;const p=ls.get("pending")||[];p.push(r);ls.set("pending",p)}
-  result(r,sent);
+  const r=buildResult(),train=MODES[T.mode].train,mode=T.mode,student=T.student;
+  const qs=T.q;ls.del("run");T=null;
+  if(!train){const a=qs.map((q,i)=>({student:sk(student),qid:q.qid,attempt_id:r.attempt_id,mode,selected_text:q.sel===null?null:q.options[q.sel],correct:q.sel===q.correct})).filter(x=>x.selected_text!==null);
+    await queue("pendA",sendAnswers,a)}
+  let sent=true;try{await sendAttempt(r)}catch(e){sent=false;const p=ls.get("pendT")||[];p.push(r);ls.set("pendT",p)}
+  result(r,sent,qs);
 }
-function exportText(r){
-  return "RISULTATO SIMULAZIONE D'ESAME (JSON) — analizza gli errori per argomento e prepara la prossima simulazione.\n"+JSON.stringify(r,null,1);
-}
-function result(r,sent){
+function exportText(r){return "RISULTATO SIMULAZIONE D'ESAME (JSON) — analizza gli errori per argomento e prepara le prossime domande.\n"+JSON.stringify(r,null,1)}
+async function copyText(t){let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch(e){}
+  if(!ok){const ta=document.createElement("textarea");ta.value=t;ta.style.cssText="position:fixed;top:0;left:0;opacity:0";document.body.appendChild(ta);ta.focus();ta.select();try{ok=document.execCommand("copy")}catch(e){}ta.remove()}return ok}
+function result(r,sent,qs){
   const wrong=r.items.filter(x=>x.outcome!=="corretta");
   const topics={};r.items.forEach(x=>{const t=x.topic||"—";topics[t]=topics[t]||[0,0];topics[t][1]++;if(x.outcome==="corretta")topics[t][0]++});
-  app.innerHTML=`<h1>Risultato</h1><div class="card" style="text-align:center"><div class="big ${r.passed?"pass":"fail"}">${r.score}<span style="font-size:26px;color:var(--mu)">/${r.max_score}</span></div>
+  app.innerHTML=`<h1>Risultato</h1><div class="card" style="text-align:center"><div class="mu">${esc(r.mode_name)}</div><div class="big ${r.passed?"pass":"fail"}">${r.score}<span style="font-size:26px;color:var(--mu)">/${r.max_score}</span></div>
   <p style="font-size:18px;font-weight:700;margin:8px 0" class="${r.passed?"pass":"fail"}">${r.passed?"Soglia superata ✓":"Soglia non raggiunta"} <span class="mu">(minimo ${r.pass_score}/${r.max_score})</span></p>
-  <div class="mu">Tempo impiegato: ${fmt(r.seconds_spent)}${sent?" · risultato salvato ✓":" · risultato NON ancora inviato, verrà ritentato"}</div></div>
+  <div class="mu">Tempo: ${fmt(r.seconds_spent)}${sent?" · risultato salvato ✓":" · non ancora inviato, verrà ritentato"}</div></div>
+  <div class="card"><button class="btn" id="again">Nuovo test · ${esc(r.mode_name)}</button><div class="sp"></div><button class="btn sec" id="dash">La mia preparazione</button><div class="sp"></div><button class="btn ghost" id="cp">Copia risultato completo</button><div class="mu" id="cpm" style="margin-top:6px">Da incollare nella chat con ChatGPT.</div><div class="sp"></div><button class="btn ghost" id="hm">Home</button></div>
   ${Object.keys(topics).length>1||r.items[0].topic?`<div class="card"><h2>Per argomento</h2>${Object.entries(topics).map(([t,v])=>`<div class="row"><span>${esc(t)}</span><b>${v[0]}/${v[1]}</b></div>`).join("")}</div>`:""}
-  <div class="card"><button class="btn" id="cp">Copia risultato completo</button><div class="mu" id="cpm" style="margin-top:6px">Da incollare nella chat con ChatGPT.</div><div style="height:8px"></div><button class="btn ghost" id="hm">Torna alle simulazioni</button></div>
   <h2 style="margin-top:18px">${wrong.length?`Correzione (${wrong.length} da rivedere)`:"Nessun errore!"}</h2>
-  ${wrong.map(x=>{const q=sim.questions[x.n-1];return `<div class="card">${x.topic?`<span class="tag">${esc(x.topic)}</span>`:""}<div class="mu">Domanda ${x.n} · ${x.outcome}</div><div class="q">${esc(x.question)}</div>${x.options.map((o,i)=>`<div class="opt ${L[i]===x.correct?"ok":L[i]===x.selected?"ko":""}"><b>${L[i]}</b><span>${esc(o)}</span></div>`).join("")}${q&&q.explanation?`<div class="exp">${esc(q.explanation)}</div>`:""}</div>`}).join("")}`;
-  $("#hm").onclick=()=>{history.replaceState(null,"",location.pathname);home()};
-  $("#cp").onclick=async()=>{
-    const t=exportText(r);let ok=false;
-    try{await navigator.clipboard.writeText(t);ok=true}catch(e){}
-    if(!ok){const ta=document.createElement("textarea");ta.value=t;ta.style.cssText="position:fixed;top:0;left:0;opacity:0";document.body.appendChild(ta);ta.focus();ta.select();try{ok=document.execCommand("copy")}catch(e){}ta.remove()}
-    $("#cpm").textContent=ok?"Copiato! Ora incollalo nella chat con ChatGPT.":"Copia non riuscita.";
-  };
+  ${wrong.map(x=>{const q=qs[x.n-1];return `<div class="card">${x.topic?`<span class="tag">${esc(x.topic)}</span>`:""}<div class="mu">Domanda ${x.n} · ${x.outcome}</div><div class="q">${esc(x.question)}</div>${x.options.map((o,i)=>`<div class="opt ${L[i]===x.correct?"ok":L[i]===x.selected?"ko":""}"><b>${L[i]}</b><span>${esc(o)}</span></div>`).join("")}${q.explanation?`<div class="exp">${esc(q.explanation)}</div>`:""}${q.validated?"":`<div class="mu">Soluzione preliminare, ancora in verifica.</div>`}</div>`}).join("")}`;
+  $("#again").onclick=()=>startTest(r.mode,r.student);$("#dash").onclick=()=>dashboard(r.student);$("#hm").onclick=home;
+  $("#cp").onclick=async()=>{$("#cpm").textContent=(await copyText(exportText(r)))?"Copiato! Ora incollalo nella chat con ChatGPT.":"Copia non riuscita."};
   scrollTo(0,0);
+}
+
+/* ---------- dashboard ---------- */
+async function dashboard(student){
+  app.innerHTML=`<h1>La mia preparazione</h1><p class="mu">Caricamento…</p>`;
+  let att,st;
+  try{[att,st]=await Promise.all([rpc("quiz_my_attempts",{p_student:student}),rpc("quiz_qstats",{p_student:student}),loadBank()]).then(x=>[x[0],x[1]])}
+  catch(e){app.innerHTML=`<h1>La mia preparazione</h1><div class="card">Connessione non disponibile.</div><button class="btn ghost" id="hm">Home</button>`;$("#hm").onclick=home;return}
+  const tm={};BANK.forEach(q=>tm[q.qid]=q);
+  const tot=st.reduce((a,s)=>a+s.shown,0),rt=st.reduce((a,s)=>a+s.right,0);
+  const last=att.slice(-20),sc=att.map(a=>a.score);
+  const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
+  let trend="Servono almeno 4 test per vedere l'andamento.";
+  if(sc.length>=4){const k=Math.min(5,Math.floor(sc.length/2));const nw=avg(sc.slice(-k)),od=avg(sc.slice(-2*k,-k));const d=nw-od;trend=`Ultimi ${k} test: media ${nw.toFixed(1)} · precedenti ${k}: ${od.toFixed(1)} → ${d>0.5?"in miglioramento ↑":d<-0.5?"in calo ↓":"stabile →"}`}
+  const topics={};st.forEach(s=>{const q=tm[s.qid];const t=(q&&q.topic)||"—";topics[t]=topics[t]||[0,0];topics[t][0]+=s.right;topics[t][1]+=s.shown});
+  const weak=Object.entries(topics).filter(([t,v])=>v[1]>=3).sort((a,b)=>a[1][0]/a[1][1]-b[1][0]/b[1][1]).slice(0,6);
+  const cons=st.filter(s=>s.wrong>0&&s.streak<2&&tm[s.qid]).sort((a,b)=>a.streak-b.streak||b.wrong-a.wrong).slice(0,10);
+  const W=300,Hh=90,mx=Math.max(30,...last.map(a=>a.max_score)),pts=last.map((a,i)=>[last.length>1?i*(W-20)/(last.length-1)+10:W/2,Hh-8-(a.score/mx)*(Hh-16)]);
+  const py=Hh-8-(CFG.pass_score/mx)*(Hh-16);
+  app.innerHTML=`<h1>La mia preparazione</h1><p class="mu">${esc(student)}</p>
+  <div class="grid2"><div class="kpi"><b>${att.length}</b><span class="mu">test completati</span></div><div class="kpi"><b>${tot?Math.round(rt/tot*100)+"%":"—"}</b><span class="mu">risposte corrette</span></div>
+  <div class="kpi"><b>${st.length}<span class="mu" style="font-size:14px"> / ${BANK.length}</span></b><span class="mu">domande diverse affrontate</span></div><div class="kpi"><b>${att.length?att[att.length-1].score+"/"+att[att.length-1].max_score:"—"}</b><span class="mu">ultimo punteggio</span></div></div>
+  <div class="card"><h2>Andamento punteggi</h2>${last.length?`<svg viewBox="0 0 ${W} ${Hh}" width="100%"><line x1="0" x2="${W}" y1="${py}" y2="${py}" stroke="#16a34a" stroke-dasharray="4 3"/><text x="${W-2}" y="${py-3}" font-size="9" text-anchor="end" fill="#16a34a">soglia ${CFG.pass_score}</text>${pts.length>1?`<polyline fill="none" stroke="#2f5bea" stroke-width="2" points="${pts.map(p=>p.join(",")).join(" ")}"/>`:""}${pts.map((p,i)=>`<circle cx="${p[0]}" cy="${p[1]}" r="3.5" fill="#2f5bea"/>`).join("")}</svg>`:`<div class="mu">Nessun test completato.</div>`}<div class="mu">${esc(trend)}</div>
+  ${last.slice().reverse().slice(0,8).map(a=>`<div class="row mu"><span>${new Date(a.submitted_at).toLocaleDateString("it-IT")} · ${esc((MODES[a.mode]||{name:a.mode}).name)}</span><b class="${a.passed?"pass":"fail"}">${a.score}/${a.max_score}</b></div>`).join("")}</div>
+  <div class="card"><h2>Argomenti più deboli</h2>${weak.length?weak.map(([t,v])=>{const p=Math.round(v[0]/v[1]*100);return `<div class="row"><span>${esc(t)}</span><b>${p}% <span class="mu">(${v[1]})</span></b></div><div class="hb"><i style="width:${p}%;background:${p<50?"#dc2626":p<75?"#f59e0b":"#16a34a"}"></i></div>`}).join(""):`<div class="mu">Servono più risposte per argomento (minimo 3).</div>`}</div>
+  <div class="card"><h2>Da consolidare</h2>${cons.length?cons.map(s=>`<div style="margin:8px 0"><div style="font-size:14px">${esc(tm[s.qid].text.slice(0,140))}${tm[s.qid].text.length>140?"…":""}</div><div class="mu">${s.wrong} errori su ${s.shown} · serie corrette ${s.streak}</div></div>`).join(""):`<div class="mu">Nessuna domanda da consolidare.</div>`}</div>
+  <div class="card"><button class="btn" id="go">Nuovo test · ${MODES.adaptive.name}</button><div class="sp"></div><button class="btn ghost" id="hm">Home</button></div>`;
+  $("#go").onclick=()=>startTest("adaptive",student);$("#hm").onclick=home;scrollTo(0,0);
 }
 home();
 </script>
