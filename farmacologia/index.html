@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Simulatore d'esame</title>
+<style>
+:root{--bg:#f5f7fb;--card:#fff;--tx:#1b2433;--mu:#6b778c;--pr:#2f5bea;--prl:#e8eeff;--ok:#16a34a;--okl:#e7f7ed;--ko:#dc2626;--kol:#fdecec;--bd:#dfe5ef}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:640px;margin:0 auto;padding:16px 16px 110px}
+h1{font-size:22px;margin:8px 0 4px}h2{font-size:18px;margin:0 0 8px}
+.mu{color:var(--mu);font-size:14px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin:12px 0}
+button{font:inherit;cursor:pointer}
+.btn{background:var(--pr);color:#fff;border:0;border-radius:12px;padding:14px 18px;font-weight:600;width:100%}
+.btn.sec{background:var(--prl);color:var(--pr)}.btn.ghost{background:#fff;color:var(--tx);border:1px solid var(--bd)}
+.btn:disabled{opacity:.4}
+input[type=text]{font:inherit;width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;margin:6px 0 12px}
+.top{position:sticky;top:0;background:var(--bg);padding:10px 0 8px;z-index:5}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.bar{height:8px;background:#dde3ef;border-radius:8px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;background:var(--pr);transition:width .2s}
+.timer{font-variant-numeric:tabular-nums;font-weight:700;background:var(--prl);color:var(--pr);padding:4px 10px;border-radius:20px;font-size:15px}
+.timer.late{background:var(--kol);color:var(--ko)}
+.q{font-size:18px;font-weight:600;margin:6px 0 14px}
+.opt{display:flex;gap:12px;align-items:flex-start;width:100%;text-align:left;background:#fff;border:2px solid var(--bd);border-radius:12px;padding:13px;margin:9px 0;color:var(--tx)}
+.opt b{flex:0 0 26px;height:26px;border-radius:50%;background:var(--prl);color:var(--pr);display:flex;align-items:center;justify-content:center;font-size:14px}
+.opt.sel{border-color:var(--pr);background:var(--prl)}.opt.sel b{background:var(--pr);color:#fff}
+.opt.ok{border-color:var(--ok);background:var(--okl)}.opt.ok b{background:var(--ok);color:#fff}
+.opt.ko{border-color:var(--ko);background:var(--kol)}.opt.ko b{background:var(--ko);color:#fff}
+.nav{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--bd);padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+.nav .in{max-width:640px;margin:0 auto;display:flex;gap:10px}
+.dots{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:10px 0}
+.dot{padding:10px 0;border-radius:10px;border:1px solid var(--bd);background:#fff;font-weight:600;color:var(--mu)}
+.dot.a{background:var(--prl);color:var(--pr);border-color:var(--pr)}.dot.c{outline:2px solid var(--tx)}
+.big{font-size:56px;font-weight:800;line-height:1}.pass{color:var(--ok)}.fail{color:var(--ko)}
+.tag{display:inline-block;font-size:12px;background:var(--prl);color:var(--pr);border-radius:20px;padding:2px 9px;margin-bottom:6px}
+.modal{position:fixed;inset:0;background:rgba(15,23,42,.5);display:flex;align-items:center;justify-content:center;padding:20px;z-index:20}
+.modal .card{max-width:420px;width:100%}
+.exp{font-size:14px;color:var(--mu);margin-top:6px}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script>
+const SB="https://kiqumfsqcaukxazobszm.supabase.co",KEY="sb_publishable_9YiJUA45r62HfT5KTidEdw_N0QICtoC";
+const H={apikey:KEY,Authorization:"Bearer "+KEY,"Content-Type":"application/json"};
+const $=s=>document.querySelector(s),app=$("#app"),L="ABCD";
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ls={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
+let sim=null,st=null,cur=0,tick=null;
+
+async function home(){
+  clearInterval(tick);
+  app.innerHTML=`<h1>Simulatore d'esame</h1><p class="mu">Caricamento…</p>`;
+  retryPending();
+  let sims;
+  try{
+    const r=await fetch(SB+"/rest/v1/quiz_simulations?select=id,title,subject,duration_min,pass_score,questions,created_at&order=created_at.desc",{headers:H});
+    sims=await r.json();if(!Array.isArray(sims))throw 0;
+  }catch(e){app.innerHTML=`<h1>Simulatore d'esame</h1><div class="card">Connessione non disponibile. Controlla internet e ricarica la pagina.</div>`;return}
+  const want=new URLSearchParams(location.search).get("s");
+  if(want){const s=sims.find(x=>x.id===want);if(s)return intro(s)}
+  app.innerHTML=`<h1>Simulatore d'esame</h1><p class="mu">Scegli la simulazione.</p>`+(sims.length?sims.map(s=>{
+    const done=(ls.get("done:"+s.id)||null);
+    return `<div class="card"><h2>${esc(s.title)}</h2><div class="mu">${esc(s.subject||"")} · ${s.questions.length} domande · ${s.duration_min} min · soglia ${s.pass_score}/${s.questions.length}${done?` · ultimo punteggio ${done.score}/${done.max}`:""}</div><div style="height:10px"></div><button class="btn" data-id="${esc(s.id)}">${done?"Rifai":"Inizia"}</button></div>`}).join(""):`<div class="card">Nessuna simulazione disponibile al momento.</div>`);
+  app.querySelectorAll("button[data-id]").forEach(b=>b.onclick=()=>intro(sims.find(x=>x.id===b.dataset.id)));
+}
+function intro(s){
+  sim=s;
+  const saved=ls.get("run:"+s.id);
+  const name=ls.get("name")||"Michela";
+  app.innerHTML=`<h1>${esc(s.title)}</h1><div class="card"><div class="mu">${esc(s.subject||"")}</div>
+  <p>${s.questions.length} domande a risposta singola · timer indicativo ${s.duration_min} minuti · superamento con ${s.pass_score}/${s.questions.length}.<br>Puoi cambiare le risposte fino alla consegna. Nessun suggerimento durante la prova.</p>
+  <label class="mu">Nome</label><input type="text" id="nm" value="${esc(name)}" autocomplete="off">
+  ${saved?`<button class="btn" id="res">Riprendi la prova in corso</button><div style="height:8px"></div><button class="btn ghost" id="go">Ricomincia da capo</button>`:`<button class="btn" id="go">Inizia</button>`}
+  <div style="height:8px"></div><button class="btn ghost" id="bk">Indietro</button></div>`;
+  const nm=()=>{const v=$("#nm").value.trim()||"Michela";ls.set("name",v);return v};
+  $("#go").onclick=()=>{ls.del("run:"+s.id);start(nm())};
+  if(saved)$("#res").onclick=()=>{st=saved;st.student=nm();cur=st.cur||0;run()};
+  $("#bk").onclick=()=>{history.replaceState(null,"",location.pathname);home()};
+}
+function start(student){
+  st={student,sid:sim.id,started:new Date().toISOString(),t0:Date.now(),ans:Array(sim.questions.length).fill(null),cur:0};
+  cur=0;save();run();
+}
+const save=()=>{st.cur=cur;ls.set("run:"+sim.id,st)};
+function fmt(sec){const m=Math.floor(Math.abs(sec)/60),s=Math.abs(sec)%60;return (sec<0?"+":"")+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")}
+function run(){
+  clearInterval(tick);
+  const n=sim.questions.length;
+  app.innerHTML=`<div class="top"><div class="row"><b id="pg"></b><span class="timer" id="tm"></span></div><div class="bar"><i id="pb"></i></div></div><div id="body"></div>
+  <div class="nav"><div class="in"><button class="btn ghost" id="pv" style="flex:1">‹ Indietro</button><button class="btn sec" id="ov" style="flex:1">Elenco</button><button class="btn" id="nx" style="flex:1">Avanti ›</button></div></div>`;
+  $("#pv").onclick=()=>{cur=Math.max(0,cur-1);draw()};
+  $("#nx").onclick=()=>{if(cur<n-1){cur++;draw()}else overview()};
+  $("#ov").onclick=overview;
+  const upd=()=>{const left=sim.duration_min*60-Math.round((Date.now()-st.t0)/1000);const t=$("#tm");if(t){t.textContent=left>=0?fmt(left):"Tempo scaduto "+fmt(left);t.classList.toggle("late",left<0)}};
+  upd();tick=setInterval(upd,1000);draw();
+}
+function draw(){
+  const n=sim.questions.length,q=sim.questions[cur];
+  $("#pg").textContent=`Domanda ${cur+1} di ${n} · risposte ${st.ans.filter(a=>a!==null).length}/${n}`;
+  $("#pb").style.width=(st.ans.filter(a=>a!==null).length/n*100)+"%";
+  $("#nx").textContent=cur===n-1?"Riepilogo":"Avanti ›";
+  $("#pv").disabled=cur===0;
+  $("#body").innerHTML=`<div class="card"><div class="q">${esc(q.text)}</div>${q.options.map((o,i)=>`<button class="opt ${st.ans[cur]===i?"sel":""}" data-i="${i}"><b>${L[i]}</b><span>${esc(o)}</span></button>`).join("")}</div>`;
+  $("#body").querySelectorAll(".opt").forEach(b=>b.onclick=()=>{const i=+b.dataset.i;st.ans[cur]=(st.ans[cur]===i?null:i);save();draw()});
+  scrollTo(0,0);save();
+}
+function overview(){
+  const n=sim.questions.length,un=st.ans.filter(a=>a===null).length;
+  $("#body").innerHTML=`<div class="card"><h2>Riepilogo</h2><div class="mu">${un?`Domande senza risposta: ${un}. Tocca un numero per tornarci.`:"Hai risposto a tutte le domande."}</div>
+  <div class="dots">${st.ans.map((a,i)=>`<button class="dot ${a!==null?"a":""}" data-i="${i}">${i+1}</button>`).join("")}</div>
+  <button class="btn" id="sub">Consegna</button></div>`;
+  $("#pg").textContent="Riepilogo";$("#nx").disabled=true;
+  $("#body").querySelectorAll(".dot").forEach(b=>b.onclick=()=>{cur=+b.dataset.i;$("#nx").disabled=false;draw()});
+  $("#sub").onclick=()=>{
+    const m=document.createElement("div");m.className="modal";
+    m.innerHTML=`<div class="card"><h2>Consegnare la prova?</h2><p>${un?`Hai ${un} domande senza risposta (contano come errate).`:"Hai risposto a tutte le domande."} Dopo la consegna non potrai più modificare.</p><button class="btn" id="y">Sì, consegna</button><div style="height:8px"></div><button class="btn ghost" id="n">Torna alla prova</button></div>`;
+    document.body.appendChild(m);$("#n").onclick=()=>{m.remove();$("#nx").disabled=false};$("#y").onclick=()=>{m.remove();submit()};
+  };
+}
+function buildResult(){
+  const secs=Math.round((Date.now()-st.t0)/1000);
+  const items=sim.questions.map((q,i)=>{const sel=st.ans[i];return{n:i+1,topic:q.topic||"",question:q.text,options:q.options,selected:sel===null?null:L[sel],selected_text:sel===null?null:q.options[sel],correct:L[q.correct],correct_text:q.options[q.correct],outcome:sel===null?"non risposta":(sel===q.correct?"corretta":"errata")}});
+  const score=items.filter(x=>x.outcome==="corretta").length;
+  return{simulation_id:sim.id,simulation_title:sim.title,student:st.student,started_at:st.started,submitted_at:new Date().toISOString(),seconds_spent:secs,score,max_score:items.length,pass_score:sim.pass_score,passed:score>=sim.pass_score,items};
+}
+async function send(r){
+  const body={simulation_id:r.simulation_id,simulation_title:r.simulation_title,student:r.student,started_at:r.started_at,submitted_at:r.submitted_at,seconds_spent:r.seconds_spent,score:r.score,max_score:r.max_score,passed:r.passed,payload:r};
+  const res=await fetch(SB+"/rest/v1/quiz_attempts",{method:"POST",headers:{...H,Prefer:"return=minimal"},body:JSON.stringify(body)});
+  if(!res.ok)throw new Error(res.status);
+}
+async function retryPending(){
+  const p=ls.get("pending")||[];if(!p.length)return;
+  const rest=[];for(const r of p){try{await send(r)}catch(e){rest.push(r)}}
+  ls.set("pending",rest);
+}
+async function submit(){
+  clearInterval(tick);
+  const r=buildResult();
+  ls.del("run:"+sim.id);ls.set("done:"+sim.id,{score:r.score,max:r.max_score});
+  let sent=true;
+  try{await send(r)}catch(e){sent=false;const p=ls.get("pending")||[];p.push(r);ls.set("pending",p)}
+  result(r,sent);
+}
+function exportText(r){
+  return "RISULTATO SIMULAZIONE D'ESAME (JSON) — analizza gli errori per argomento e prepara la prossima simulazione.\n"+JSON.stringify(r,null,1);
+}
+function result(r,sent){
+  const wrong=r.items.filter(x=>x.outcome!=="corretta");
+  const topics={};r.items.forEach(x=>{const t=x.topic||"—";topics[t]=topics[t]||[0,0];topics[t][1]++;if(x.outcome==="corretta")topics[t][0]++});
+  app.innerHTML=`<h1>Risultato</h1><div class="card" style="text-align:center"><div class="big ${r.passed?"pass":"fail"}">${r.score}<span style="font-size:26px;color:var(--mu)">/${r.max_score}</span></div>
+  <p style="font-size:18px;font-weight:700;margin:8px 0" class="${r.passed?"pass":"fail"}">${r.passed?"Soglia superata ✓":"Soglia non raggiunta"} <span class="mu">(minimo ${r.pass_score}/${r.max_score})</span></p>
+  <div class="mu">Tempo impiegato: ${fmt(r.seconds_spent)}${sent?" · risultato salvato ✓":" · risultato NON ancora inviato, verrà ritentato"}</div></div>
+  ${Object.keys(topics).length>1||r.items[0].topic?`<div class="card"><h2>Per argomento</h2>${Object.entries(topics).map(([t,v])=>`<div class="row"><span>${esc(t)}</span><b>${v[0]}/${v[1]}</b></div>`).join("")}</div>`:""}
+  <div class="card"><button class="btn" id="cp">Copia risultato completo</button><div class="mu" id="cpm" style="margin-top:6px">Da incollare nella chat con ChatGPT.</div><div style="height:8px"></div><button class="btn ghost" id="hm">Torna alle simulazioni</button></div>
+  <h2 style="margin-top:18px">${wrong.length?`Correzione (${wrong.length} da rivedere)`:"Nessun errore!"}</h2>
+  ${wrong.map(x=>{const q=sim.questions[x.n-1];return `<div class="card">${x.topic?`<span class="tag">${esc(x.topic)}</span>`:""}<div class="mu">Domanda ${x.n} · ${x.outcome}</div><div class="q">${esc(x.question)}</div>${x.options.map((o,i)=>`<div class="opt ${L[i]===x.correct?"ok":L[i]===x.selected?"ko":""}"><b>${L[i]}</b><span>${esc(o)}</span></div>`).join("")}${q&&q.explanation?`<div class="exp">${esc(q.explanation)}</div>`:""}</div>`}).join("")}`;
+  $("#hm").onclick=()=>{history.replaceState(null,"",location.pathname);home()};
+  $("#cp").onclick=async()=>{
+    const t=exportText(r);let ok=false;
+    try{await navigator.clipboard.writeText(t);ok=true}catch(e){}
+    if(!ok){const ta=document.createElement("textarea");ta.value=t;ta.style.cssText="position:fixed;top:0;left:0;opacity:0";document.body.appendChild(ta);ta.focus();ta.select();try{ok=document.execCommand("copy")}catch(e){}ta.remove()}
+    $("#cpm").textContent=ok?"Copiato! Ora incollalo nella chat con ChatGPT.":"Copia non riuscita.";
+  };
+  scrollTo(0,0);
+}
+home();
+</script>
+</body>
+</html>

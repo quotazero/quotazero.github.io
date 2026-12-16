@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Admin simulatore</title>
+<style>
+body{margin:0;background:#f5f7fb;color:#1b2433;font:15px/1.45 -apple-system,Segoe UI,Roboto,sans-serif}
+.w{max-width:860px;margin:0 auto;padding:16px}
+.c{background:#fff;border:1px solid #dfe5ef;border-radius:12px;padding:14px;margin:12px 0}
+button{font:inherit;background:#2f5bea;color:#fff;border:0;border-radius:9px;padding:9px 14px;cursor:pointer;margin:2px}
+button.s{background:#e8eeff;color:#2f5bea}
+textarea,input{font:inherit;width:100%;padding:9px;border:1px solid #dfe5ef;border-radius:8px;box-sizing:border-box}
+textarea{height:220px;font-family:monospace;font-size:12px}
+.ok{color:#16a34a}.ko{color:#dc2626}.mu{color:#6b778c;font-size:13px}
+table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid #eef1f7;text-align:left;font-size:14px}
+pre{white-space:pre-wrap;font-size:12px;background:#f5f7fb;padding:8px;border-radius:8px;max-height:300px;overflow:auto}
+</style>
+</head>
+<body><div class="w">
+<h2>Admin simulatore</h2>
+<div class="c"><label class="mu">Codice admin</label><input id="sec" type="password" autocomplete="off"><button id="ok">Entra</button> <span id="err" class="ko"></span></div>
+<div id="main" style="display:none">
+<div class="c"><h3>Importa simulazione (JSON da ChatGPT)</h3>
+<textarea id="imp" placeholder='{"id":"farma-01","title":"Simulazione 1","subject":"Farmacologia generale","duration_min":25,"pass_score":18,"questions":[{"text":"...","options":["...","...","...","..."],"correct":"B","topic":"Farmacocinetica","explanation":"(opzionale)"}]}'></textarea>
+<button id="go">Valida e pubblica</button> <span id="impm"></span></div>
+<div class="c"><h3>Simulazioni</h3><div id="sims"></div></div>
+<div class="c"><h3>Risultati</h3><button id="ref" class="s">Aggiorna</button><button id="cpall">Copia tutti (per ChatGPT)</button><button id="dj" class="s">Scarica JSON</button><button id="dc" class="s">Scarica CSV</button><div id="att" style="margin-top:8px"></div></div>
+</div></div>
+<script>
+const SB="https://kiqumfsqcaukxazobszm.supabase.co",KEY="sb_publishable_9YiJUA45r62HfT5KTidEdw_N0QICtoC";
+const $=s=>document.querySelector(s);const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let S="",ATT=[];
+async function rpc(fn,args){const r=await fetch(SB+"/rest/v1/rpc/"+fn,{method:"POST",headers:{apikey:KEY,Authorization:"Bearer "+KEY,"Content-Type":"application/json"},body:JSON.stringify({s:S,...args})});const j=await r.json();if(!r.ok)throw new Error(j.message||r.status);return j}
+async function login(){S=$("#sec").value.trim();try{await rpc("quiz_admin_sims",{});localStorage.setItem("qs",S);$("#main").style.display="";$("#err").textContent="";loadAll()}catch(e){$("#err").textContent="Codice errato"}}
+$("#ok").onclick=login;try{const v=localStorage.getItem("qs");if(v){$("#sec").value=v;login()}}catch(e){}
+async function loadAll(){loadSims();loadAtt()}
+async function loadSims(){const l=await rpc("quiz_admin_sims",{});$("#sims").innerHTML=l.length?`<table><tr><th>ID</th><th>Titolo</th><th>Dom.</th><th>Stato</th><th></th></tr>`+l.map(s=>`<tr><td>${esc(s.id)}</td><td>${esc(s.title)}</td><td>${s.questions.length}</td><td>${s.published?"pubblicata":"nascosta"}</td><td><button class="s" data-id="${esc(s.id)}" data-p="${!s.published}">${s.published?"Nascondi":"Pubblica"}</button></td></tr>`).join("")+"</table>":"Nessuna";
+document.querySelectorAll("#sims button").forEach(b=>b.onclick=async()=>{await rpc("quiz_admin_publish",{sim_id:b.dataset.id,pub:b.dataset.p==="true"});loadSims()})}
+function norm(raw){
+  let t=raw.trim().replace(/^```(?:json)?/i,"").replace(/```$/,"").trim();
+  let o=JSON.parse(t);if(Array.isArray(o)&&o.length&&o[0].text)o={questions:o};
+  const errs=[];if(!o.id)errs.push("manca id");if(!o.title)errs.push("manca title");
+  if(!/^[a-z0-9._-]+$/i.test(o.id||""))errs.push("id: solo lettere, numeri, - _ .");
+  if(!Array.isArray(o.questions)||!o.questions.length)errs.push("mancano le domande");
+  (o.questions||[]).forEach((q,i)=>{
+    if(!q.text)errs.push(`D${i+1}: manca text`);
+    if(!Array.isArray(q.options)||q.options.length!==4)errs.push(`D${i+1}: servono 4 options`);
+    const c=String(q.correct??q.answer??"").trim().toUpperCase();const k="ABCD".indexOf(c);
+    if(c.length!==1||k<0)errs.push(`D${i+1}: correct deve essere A, B, C o D`);else q.correct=k;
+    delete q.answer;
+  });
+  if(errs.length)throw new Error(errs.slice(0,8).join("; "));
+  return{id:o.id,title:o.title,subject:o.subject||"",duration_min:o.duration_min||25,pass_score:o.pass_score||18,published:true,questions:o.questions.map(q=>({text:q.text,options:q.options,correct:q.correct,topic:q.topic||"",explanation:q.explanation||""}))};
+}
+$("#go").onclick=async()=>{const m=$("#impm");try{const s=norm($("#imp").value);await rpc("quiz_admin_upsert",{sim:s});m.className="ok";m.textContent=`Pubblicata: ${s.title} (${s.questions.length} domande)`;loadSims()}catch(e){m.className="ko";m.textContent="Errore: "+e.message}};
+async function loadAtt(){ATT=await rpc("quiz_admin_attempts",{});$("#att").innerHTML=ATT.length?`<table><tr><th>Data</th><th>Sim.</th><th>Nome</th><th>Punti</th><th>Tempo</th><th></th></tr>`+ATT.map((a,i)=>`<tr><td>${new Date(a.submitted_at).toLocaleString("it-IT")}</td><td>${esc(a.simulation_id)}</td><td>${esc(a.student)}</td><td class="${a.passed?"ok":"ko"}">${a.score}/${a.max_score}</td><td>${Math.round(a.seconds_spent/60)}'</td><td><button data-i="${i}">Copia</button></td></tr>`).join("")+"</table>":"Nessun tentativo ancora.";
+document.querySelectorAll("#att button").forEach(b=>b.onclick=()=>copy(txt([ATT[+b.dataset.i]]),b))}
+const txt=l=>"RISULTATI SIMULAZIONI D'ESAME (JSON) — analizza gli errori per argomento e prepara la prossima simulazione.\n"+JSON.stringify(l.map(a=>a.payload),null,1);
+async function copy(t,b){try{await navigator.clipboard.writeText(t);b.textContent="Copiato ✓"}catch(e){const ta=document.createElement("textarea");ta.value=t;document.body.appendChild(ta);ta.select();document.execCommand("copy");ta.remove();b.textContent="Copiato ✓"}}
+$("#ref").onclick=loadAtt;$("#cpall").onclick=e=>copy(txt(ATT),e.target);
+function dl(name,mime,data){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data],{type:mime}));a.download=name;a.click()}
+$("#dj").onclick=()=>dl("risultati-farmacologia.json","application/json",JSON.stringify(ATT.map(a=>a.payload),null,1));
+$("#dc").onclick=()=>{const rows=[["simulazione","data","nome","tempo_s","punteggio","max","superata","n","argomento","domanda","opzioni","risposta","corretta","esito"]];ATT.forEach(a=>a.payload.items.forEach(x=>rows.push([a.simulation_id,a.submitted_at,a.student,a.seconds_spent,a.score,a.max_score,a.passed,x.n,x.topic,x.question,x.options.join(" | "),x.selected||"",x.correct,x.outcome])));
+dl("risultati-farmacologia.csv","text/csv","﻿"+rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\n"))};
+</script></body></html>
