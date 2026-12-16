@@ -51,6 +51,7 @@ const $=s=>document.querySelector(s),app=$("#app"),L="ABCD";
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const ls={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
 let sim=null,st=null,cur=0,tick=null;
+const FB=new URLSearchParams(location.search).get("exam")!=="1"; // feedback immediato (modalità studio); ?exam=1 = modalità esame
 
 async function home(){
   clearInterval(tick);
@@ -73,7 +74,7 @@ function intro(s){
   const saved=ls.get("run:"+s.id);
   const name=ls.get("name")||"Michela";
   app.innerHTML=`<h1>${esc(s.title)}</h1><div class="card"><div class="mu">${esc(s.subject||"")}</div>
-  <p>${s.questions.length} domande a risposta singola · timer indicativo ${s.duration_min} minuti · superamento con ${s.pass_score}/${s.questions.length}.<br>Puoi cambiare le risposte fino alla consegna. Nessun suggerimento durante la prova.</p>
+  <p>${s.questions.length} domande a risposta singola · timer indicativo ${s.duration_min} minuti · superamento con ${s.pass_score}/${s.questions.length}.<br>${FB?"Dopo ogni risposta vedi subito se è corretta e qual è quella giusta (la risposta poi resta bloccata).":"Puoi cambiare le risposte fino alla consegna. Nessun suggerimento durante la prova."}</p>
   <label class="mu">Nome</label><input type="text" id="nm" value="${esc(name)}" autocomplete="off">
   ${saved?`<button class="btn" id="res">Riprendi la prova in corso</button><div style="height:8px"></div><button class="btn ghost" id="go">Ricomincia da capo</button>`:`<button class="btn" id="go">Inizia</button>`}
   <div style="height:8px"></div><button class="btn ghost" id="bk">Indietro</button></div>`;
@@ -105,14 +106,16 @@ function draw(){
   $("#pb").style.width=(st.ans.filter(a=>a!==null).length/n*100)+"%";
   $("#nx").textContent=cur===n-1?"Riepilogo":"Avanti ›";
   $("#pv").disabled=cur===0;
-  $("#body").innerHTML=`<div class="card"><div class="q">${esc(q.text)}</div>${q.options.map((o,i)=>`<button class="opt ${st.ans[cur]===i?"sel":""}" data-i="${i}"><b>${L[i]}</b><span>${esc(o)}</span></button>`).join("")}</div>`;
-  $("#body").querySelectorAll(".opt").forEach(b=>b.onclick=()=>{const i=+b.dataset.i;st.ans[cur]=(st.ans[cur]===i?null:i);save();draw()});
+  const a=st.ans[cur],lock=FB&&a!==null;
+  const cls=i=>lock?(i===q.correct?"ok":(i===a?"ko":"")):(a===i?"sel":"");
+  $("#body").innerHTML=`<div class="card">${q.topic?`<span class="tag">${esc(q.topic)}</span>`:""}<div class="q">${esc(q.text)}</div>${q.options.map((o,i)=>`<button class="opt ${cls(i)}" data-i="${i}"><b>${L[i]}</b><span>${esc(o)}</span></button>`).join("")}${lock?`<div class="exp" style="font-size:15px"><b class="${a===q.correct?"pass":"fail"}">${a===q.correct?"Corretto ✓":"Sbagliato ✗ — la risposta giusta è la "+L[q.correct]}</b>${q.explanation?`<div style="margin-top:6px">${esc(q.explanation)}</div>`:""}</div>`:""}</div>`;
+  $("#body").querySelectorAll(".opt").forEach(b=>b.onclick=()=>{if(lock)return;const i=+b.dataset.i;st.ans[cur]=(FB||st.ans[cur]!==i)?i:null;save();draw()});
   scrollTo(0,0);save();
 }
 function overview(){
   const n=sim.questions.length,un=st.ans.filter(a=>a===null).length;
   $("#body").innerHTML=`<div class="card"><h2>Riepilogo</h2><div class="mu">${un?`Domande senza risposta: ${un}. Tocca un numero per tornarci.`:"Hai risposto a tutte le domande."}</div>
-  <div class="dots">${st.ans.map((a,i)=>`<button class="dot ${a!==null?"a":""}" data-i="${i}">${i+1}</button>`).join("")}</div>
+  <div class="dots">${st.ans.map((a,i)=>`<button class="dot ${a!==null?"a":""}" ${FB&&a!==null?`style="background:${a===sim.questions[i].correct?"#e7f7ed;color:#16a34a;border-color:#16a34a":"#fdecec;color:#dc2626;border-color:#dc2626"}"`:""} data-i="${i}">${i+1}</button>`).join("")}</div>
   <button class="btn" id="sub">Consegna</button></div>`;
   $("#pg").textContent="Riepilogo";$("#nx").disabled=true;
   $("#body").querySelectorAll(".dot").forEach(b=>b.onclick=()=>{cur=+b.dataset.i;$("#nx").disabled=false;draw()});
