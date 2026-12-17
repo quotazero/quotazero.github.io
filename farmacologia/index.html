@@ -43,6 +43,7 @@ input[type=text]{font:inherit;width:100%;padding:12px;border:1px solid var(--bd)
 .kpi{background:var(--bg);border-radius:10px;padding:10px;text-align:center}.kpi b{display:block;font-size:22px}
 .hb{height:8px;border-radius:6px;background:#dde3ef;overflow:hidden;margin:3px 0 8px}.hb i{display:block;height:100%}
 .sp{height:10px}
+.lv{box-sizing:border-box;font:inherit;display:block;width:100%;text-align:left;background:#fff;border:2px solid var(--bd);border-radius:12px;padding:12px;margin:8px 0;color:var(--tx)}.lv b{display:block}.lv.on{border-color:var(--pr);background:var(--prl)}.lg{display:inline-block;width:10px;height:10px;border-radius:50%;margin:0 4px 0 10px}
 </style>
 </head>
 <body>
@@ -64,10 +65,10 @@ const TARGET=24; // obiettivo di preparazione
 let CFG={n_questions:30,exam_minutes:25,pass_score:18},BANK=[],T=null,cur=0,tick=null;
 
 async function rpc(fn,args){const r=await fetch(SB+"/rest/v1/rpc/"+fn,{method:"POST",headers:H,body:JSON.stringify(args||{})});if(!r.ok)throw new Error(fn+" "+r.status);return r.json()}
-async function loadBank(){const r=await rpc("quiz_bank",{p_test:TESTMODE});BANK=r.questions||[];const s=r.settings||{};CFG={n_questions:+s.n_questions||30,exam_minutes:+s.exam_minutes||25,pass_score:+s.pass_score||18}}
+async function loadBank(){const r=await rpc("quiz_bank_v2",{p_test:TESTMODE});BANK=r.questions||[];const s=r.settings||{};CFG={n_questions:+s.n_questions||30,exam_minutes:+s.exam_minutes||25,pass_score:+s.pass_score||18}}
 async function post(path,body,prefer){const r=await fetch(SB+"/rest/v1/"+path,{method:"POST",headers:{...H,Prefer:prefer||"return=minimal"},body:JSON.stringify(body)});if(!r.ok&&r.status!==409)throw new Error(r.status)}
 const sendAnswers=a=>post("quiz_answers",a);
-const sendAttempt=r=>post("quiz_attempts",{id:r.attempt_id,simulation_id:"banca",simulation_title:MODES[r.mode].name,mode:r.mode,student:r.student,started_at:r.started_at,submitted_at:r.submitted_at,seconds_spent:r.seconds_spent,score:r.score,max_score:r.max_score,passed:r.passed,payload:r});
+const sendAttempt=r=>post("quiz_attempts",{id:r.attempt_id,simulation_id:"banca",simulation_title:MODES[r.mode].name,mode:r.mode,level:r.level||1,student:r.student,started_at:r.started_at,submitted_at:r.submitted_at,seconds_spent:r.seconds_spent,score:r.score,max_score:r.max_score,passed:r.passed,payload:r});
 async function queue(kind,fn,obj){try{await fn(obj)}catch(e){const p=ls.get(kind)||[];p.push(obj);ls.set(kind,p)}}
 async function flushPending(){
   for(const [k,fn] of [["pendA",sendAnswers],["pendT",sendAttempt]]){const p=ls.get(k)||[];if(!p.length)continue;const rest=[];for(const o of p){try{await fn(o)}catch(e){rest.push(o)}}ls.set(k,rest)}
@@ -77,25 +78,29 @@ async function flushPending(){
 const STOP=new Set("quale quali della delle dello degli sono viene essere questo questa quanto come cosa dell dal dei nel nella nelle negli tra fra per che non con".split(" "));
 const toks=t=>new Set(String(t).toLowerCase().replace(/[^a-zàèéìòù0-9 ]/g," ").split(/\s+/).filter(w=>w.length>3&&!STOP.has(w)));
 function sim(a,b){if(!a.size||!b.size)return 0;let i=0;a.forEach(x=>{if(b.has(x))i++});return i/(a.size+b.size-i)}
-function pickTest(mode,stats){
+function pickTest(mode,stats,pool){
   const n=CFG.n_questions;
-  const eff=BANK.map(q=>+(q.weight??q.frequency??1)||0);
+  const eff=pool.map(q=>+(q.weight??q.frequency??1)||0);
   const mean=eff.reduce((a,b)=>a+b,0)/(eff.length||1)||1;
   const floor=Math.max(0.1*mean,0.01);
-  let pool=BANK.map((q,i)=>{
-    let w=Math.max(eff[i],floor);
-    if(mode==="adaptive"){const s=stats[q.qid];if(s){let m=1+0.75*Math.min(s.wrong,4);if(s.streak===0&&s.wrong>0)m*=1.6;m/=Math.pow(1+s.streak,1.3);w*=Math.min(8,Math.max(0.08,m))}}
-    return{q,w,t:toks(q.text)};
+  const items=pool.map((q,i)=>{
+    let w=Math.max(eff[i],floor);const s=stats[q.qid];
+    if(mode==="adaptive"){
+      if(s){let m=1+0.75*Math.min(s.wrong,4);if(s.streak===0&&s.wrong>0)m*=1.6;m/=Math.pow(1+s.streak,1.3);w*=Math.min(8,Math.max(0.08,m))}
+      else w*=1.3; // domande nuove: leggero favore
+    }
+    return{q,w,t:toks(q.text),unseen:!s};
   });
-  const out=[],used=new Set(),rej=[];
-  while(out.length<n&&pool.length){
-    let tot=pool.reduce((a,p)=>a+p.w,0),r=Math.random()*tot,k=0;
-    for(;k<pool.length-1;k++){r-=pool[k].w;if(r<=0)break}
-    const c=pool.splice(k,1)[0];
+  const quota=mode==="adaptive"?Math.round(n*0.2):0; // esplorazione garantita: ~20% di domande mai viste (se disponibili)
+  const out=[],used=new Set(),rej=[];let fresh=0;
+  const draw=c=>{const tot=c.reduce((a,p)=>a+p.w,0);let r=Math.random()*tot,k=0;for(;k<c.length-1;k++){r-=c[k].w;if(r<=0)break}return c[k]};
+  while(out.length<n&&items.length){
+    const cands=(fresh<quota&&items.some(p=>p.unseen))?items.filter(p=>p.unseen):items;
+    const c=draw(cands);items.splice(items.indexOf(c),1);
     if(c.q.dup_group&&used.has(c.q.dup_group))continue;
     if(out.some(o=>sim(o.t,c.t)>=0.75)){rej.push(c);continue}
     if(c.q.dup_group)used.add(c.q.dup_group);
-    out.push(c);
+    out.push(c);if(c.unseen&&fresh<quota)fresh++;
   }
   // se i quasi-duplicati hanno lasciato il test incompleto, si completa (mai due della stessa dup_group)
   for(const c of rej){if(out.length>=n)break;if(c.q.dup_group&&used.has(c.q.dup_group))continue;if(c.q.dup_group)used.add(c.q.dup_group);out.push(c)}
@@ -107,36 +112,47 @@ function prep(q){
   const noShuf=q.shuffle_ok===false||q.options.some(o=>REF.test(o))||/\b(risposte?|opzion[ei]|alternativ[ae])\s+[a-d]\b/i.test(q.text);
   if(!noShuf)for(let i=idx.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[idx[i],idx[j]]=[idx[j],idx[i]]}
   const validated=q.validation==="validated";
-  return{qid:q.qid,text:q.text,topic:q.topic||"",options:idx.map(i=>q.options[i]),correct:idx.indexOf(q.correct),explanation:validated?(q.explanation||""):"",validated,source:q.source||"",pick:null,sel:null,locked:false};
+  return{qid:q.qid,lv:q.min_level||1,text:q.text,topic:q.topic||"",options:idx.map(i=>q.options[i]),correct:idx.indexOf(q.correct),explanation:validated?(q.explanation||""):"",validated,source:q.source||"",pick:null,sel:null,locked:false};
 }
 
 /* ---------- home ---------- */
+let LV=1;
+const LEVELS={1:"Livello 1 – Più probabili",2:"Livello 2 – Intermedio",3:"Livello 3 – Completo"};
+const poolFor=l=>BANK.filter(q=>(q.min_level||1)<=l);
 async function home(){
   clearInterval(tick);T=null;
   const run=ls.get("run");
   const name=ls.get("name")||"Michela";
+  const cnt=l=>BANK.length?poolFor(l).length+" domande disponibili":"…";
   app.innerHTML=`<h1>Simulatore d'esame</h1><p class="mu">Farmacologia generale${TESTMODE?" · MODALITÀ TEST":""}</p>
   <div class="card"><label class="mu">Nome</label><input type="text" id="nm" value="${esc(name)}" autocomplete="off">
-  ${run?`<button class="btn sec" id="res">Riprendi: ${esc(MODES[run.mode].name)} (${run.cur+1}/${run.q.length})</button><div class="sp"></div>`:""}
+  ${run?`<button class="btn sec" id="res">Riprendi: ${esc(MODES[run.mode].name)} · Livello ${run.level||1} (${run.cur+1}/${run.q.length})</button><div class="sp"></div>`:""}
+  <h3>1. Scegli il livello</h3><div class="mu" style="margin-bottom:4px">I livelli sono cumulativi: ciascuno comprende le domande dei precedenti.</div>
+  ${[1,2,3].map(l=>`<button class="lv ${LV===l?"on":""}" data-l="${l}"><b>${LEVELS[l]}</b><span class="mu" data-c="${l}">${cnt(l)}</span></button>`).join("")}
+  <h3>2. Scegli la modalità</h3>
   <button class="btn" data-m="adaptive">Nuovo test · ${MODES.adaptive.name}</button><div class="mu" style="margin:4px 0 12px">${MODES.adaptive.desc}</div>
   <button class="btn sec" data-m="train">${MODES.train.name}</button><div class="mu" style="margin:4px 0 12px">${MODES.train.desc}</div>
   <button class="btn sec" data-m="exam">${MODES.exam.name}</button><div class="mu" style="margin:4px 0 12px">${MODES.exam.desc}</div>
   <button class="btn ghost" id="dash">La mia preparazione</button><div id="msg" class="mu" style="margin-top:8px"></div></div>`;
   const nm=()=>{const v=$("#nm").value.trim()||"Michela";ls.set("name",v);return v};
-  document.querySelectorAll("button[data-m]").forEach(b=>b.onclick=()=>startTest(b.dataset.m,nm()));
+  document.querySelectorAll("button[data-m]").forEach(b=>b.onclick=()=>startTest(b.dataset.m,nm(),LV));
+  document.querySelectorAll("button[data-l]").forEach(b=>b.onclick=()=>{LV=+b.dataset.l;document.querySelectorAll("button[data-l]").forEach(x=>x.classList.toggle("on",+x.dataset.l===LV))});
   $("#dash").onclick=()=>dashboard(nm());
-  if(run)$("#res").onclick=()=>{T=run;T.student=nm();cur=T.cur||0;runTest()};
+  if(run)$("#res").onclick=()=>{T=run;T.level=T.level||1;T.student=nm();cur=T.cur||0;runTest()};
+  loadBank().then(()=>document.querySelectorAll("[data-c]").forEach(e=>e.textContent=cnt(+e.dataset.c))).catch(()=>{});
   flushPending();
 }
-async function startTest(mode,student){
+async function startTest(mode,student,level){
+  level=level||LV||1;LV=level;
   const msg=$("#msg")||(app.innerHTML=`<h1>Simulatore d'esame</h1><div class="card"><div id="msg" class="mu"></div><div class="sp"></div><button class="btn ghost" id="hm2">Home</button></div>`,$("#hm2").onclick=home,$("#msg"));msg.textContent="Preparo il test…";
   try{
     await loadBank();
-    if(!BANK.length){msg.textContent="La banca dati è vuota o non ci sono ancora domande validate.";return}
+    const pool=poolFor(level);
+    if(!pool.length){msg.textContent="La banca dati è vuota o non ci sono ancora domande validate.";return}
     let stats={};
     if(mode==="adaptive"){try{(await rpc("quiz_qstats",{p_student:student})).forEach(s=>stats[s.qid]=s)}catch(e){}}
-    const q=pickTest(mode,stats);
-    T={id:uid(),mode,student,started:new Date().toISOString(),t0:Date.now(),q,cur:0};cur=0;save();runTest();
+    const q=pickTest(mode,stats,pool);
+    T={id:uid(),mode,level,student,started:new Date().toISOString(),t0:Date.now(),q,cur:0};cur=0;save();runTest();
   }catch(e){msg.textContent="Connessione non disponibile. Controlla internet e riprova."}
 }
 const save=()=>{T.cur=cur;ls.set("run",T)};
@@ -198,9 +214,9 @@ function overview(){
 
 /* ---------- consegna e risultato ---------- */
 function buildResult(){
-  const items=T.q.map((q,i)=>{const s=q.sel;return{n:i+1,qid:q.qid,topic:q.topic,question:q.text,options:q.options,selected:s===null?null:L[s],selected_text:s===null?null:q.options[s],correct:L[q.correct],correct_text:q.options[q.correct],outcome:s===null?"non risposta":(s===q.correct?"corretta":"errata"),validation:q.validated?"validated":"not_validated",source:q.source}});
+  const items=T.q.map((q,i)=>{const s=q.sel;return{n:i+1,qid:q.qid,topic:q.topic,question:q.text,options:q.options,selected:s===null?null:L[s],selected_text:s===null?null:q.options[s],correct:L[q.correct],correct_text:q.options[q.correct],outcome:s===null?"non risposta":(s===q.correct?"corretta":"errata"),validation:q.validated?"validated":"not_validated",source:q.source,min_level:q.lv||1}});
   const score=items.filter(x=>x.outcome==="corretta").length;
-  return{attempt_id:T.id,mode:T.mode,mode_name:MODES[T.mode].name,student:T.student,started_at:T.started,submitted_at:new Date().toISOString(),seconds_spent:Math.round((Date.now()-T.t0)/1000),score,max_score:items.length,pass_score:CFG.pass_score,passed:score>=CFG.pass_score,items};
+  return{attempt_id:T.id,mode:T.mode,mode_name:MODES[T.mode].name,level:T.level||1,level_name:LEVELS[T.level||1],student:T.student,started_at:T.started,submitted_at:new Date().toISOString(),seconds_spent:Math.round((Date.now()-T.t0)/1000),score,max_score:items.length,pass_score:CFG.pass_score,passed:score>=CFG.pass_score,items};
 }
 async function finish(){
   clearInterval(tick);
@@ -217,14 +233,14 @@ async function copyText(t){let ok=false;try{await navigator.clipboard.writeText(
 function result(r,sent,qs){
   const wrong=r.items.filter(x=>x.outcome!=="corretta");
   const topics={};r.items.forEach(x=>{const t=x.topic||"—";topics[t]=topics[t]||[0,0];topics[t][1]++;if(x.outcome==="corretta")topics[t][0]++});
-  app.innerHTML=`<h1>Risultato</h1><div class="card" style="text-align:center"><div class="mu">${esc(r.mode_name)}</div><div class="big ${r.passed?"pass":"fail"}">${r.score}<span style="font-size:26px;color:var(--mu)">/${r.max_score}</span></div>
+  app.innerHTML=`<h1>Risultato</h1><div class="card" style="text-align:center"><div class="mu">${esc(r.mode_name)} · ${esc(r.level_name||"Livello 1")}</div><div class="big ${r.passed?"pass":"fail"}">${r.score}<span style="font-size:26px;color:var(--mu)">/${r.max_score}</span></div>
   <p style="font-size:18px;font-weight:700;margin:8px 0" class="${r.passed?"pass":"fail"}">${r.passed?"Soglia superata ✓":"Soglia non raggiunta"} <span class="mu">(minimo ${r.pass_score}/${r.max_score})</span></p>
   <div style="margin:2px 0 6px;font-weight:600" class="${r.score>=TARGET?"pass":"mu"}">Obiettivo di preparazione: ${TARGET}/${r.max_score}${r.score>=TARGET?" ✓ raggiunto":""}</div><div class="mu">Tempo: ${fmt(r.seconds_spent)}${sent?" · risultato salvato ✓":" · non ancora inviato, verrà ritentato"}</div></div>
-  <div class="card"><button class="btn" id="again">Nuovo test · ${esc(r.mode_name)}</button><div class="sp"></div><button class="btn sec" id="dash">La mia preparazione</button><div class="sp"></div><button class="btn ghost" id="cp">Copia risultato completo</button><div class="mu" id="cpm" style="margin-top:6px">Da incollare nella chat con ChatGPT.</div><div class="sp"></div><button class="btn ghost" id="hm">Home</button></div>
+  <div class="card"><button class="btn" id="again">Nuovo test · ${esc(r.mode_name)} (L${r.level})</button><div class="sp"></div><button class="btn sec" id="dash">La mia preparazione</button><div class="sp"></div><button class="btn ghost" id="cp">Copia risultato completo</button><div class="mu" id="cpm" style="margin-top:6px">Da incollare nella chat con ChatGPT.</div><div class="sp"></div><button class="btn ghost" id="hm">Home</button></div>
   ${Object.keys(topics).length>1||r.items[0].topic?`<div class="card"><h2>Per argomento</h2>${Object.entries(topics).map(([t,v])=>`<div class="row"><span>${esc(t)}</span><b>${v[0]}/${v[1]}</b></div>`).join("")}</div>`:""}
   <h2 style="margin-top:18px">${wrong.length?`Correzione (${wrong.length} da rivedere)`:"Nessun errore!"}</h2>
   ${wrong.map(x=>{const q=qs[x.n-1];return `<div class="card">${x.topic?`<span class="tag">${esc(x.topic)}</span>`:""}<div class="mu">Domanda ${x.n} · ${x.outcome}</div><div class="q">${esc(x.question)}</div>${x.options.map((o,i)=>`<div class="opt ${L[i]===x.correct?"ok":L[i]===x.selected?"ko":""}"><b>${L[i]}</b><span>${esc(o)}</span></div>`).join("")}${q.explanation?`<div class="exp">${esc(q.explanation)}</div>`:""}${q.validated?"":`<div class="mu">Soluzione preliminare, ancora in verifica.</div>`}</div>`}).join("")}`;
-  $("#again").onclick=()=>startTest(r.mode,r.student);$("#dash").onclick=()=>dashboard(r.student);$("#hm").onclick=home;
+  $("#again").onclick=()=>startTest(r.mode,r.student,r.level);$("#dash").onclick=()=>dashboard(r.student);$("#hm").onclick=home;
   $("#cp").onclick=async()=>{$("#cpm").textContent=(await copyText(exportText(r)))?"Copiato! Ora incollalo nella chat con ChatGPT.":"Copia non riuscita."};
   scrollTo(0,0);
 }
@@ -233,28 +249,39 @@ function result(r,sent,qs){
 async function dashboard(student){
   app.innerHTML=`<h1>La mia preparazione</h1><p class="mu">Caricamento…</p>`;
   let att,st;
-  try{[att,st]=await Promise.all([rpc("quiz_my_attempts",{p_student:student}),rpc("quiz_qstats",{p_student:student}),loadBank()]).then(x=>[x[0],x[1]])}
+  try{const x=await Promise.all([rpc("quiz_my_attempts_v2",{p_student:student}),rpc("quiz_qstats",{p_student:student}),loadBank()]);att=x[0];st=x[1]}
   catch(e){app.innerHTML=`<h1>La mia preparazione</h1><div class="card">Connessione non disponibile.</div><button class="btn ghost" id="hm">Home</button>`;$("#hm").onclick=home;return}
-  const tm={};BANK.forEach(q=>tm[q.qid]=q);
+  const tm={},sm={};BANK.forEach(q=>tm[q.qid]=q);st.forEach(s=>sm[s.qid]=s);
   const tot=st.reduce((a,s)=>a+s.shown,0),rt=st.reduce((a,s)=>a+s.right,0);
-  const last=att.slice(-20),sc=att.map(a=>a.score);
+  const COL={1:"#2f5bea",2:"#16a34a",3:"#9333ea"};
   const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
-  let trend="Servono almeno 4 test per vedere l'andamento.";
-  if(sc.length>=4){const k=Math.min(5,Math.floor(sc.length/2));const nw=avg(sc.slice(-k)),od=avg(sc.slice(-2*k,-k));const d=nw-od;trend=`Ultimi ${k} test: media ${nw.toFixed(1)} · precedenti ${k}: ${od.toFixed(1)} → ${d>0.5?"in miglioramento ↑":d<-0.5?"in calo ↓":"stabile →"}`}
-  const topics={};st.forEach(s=>{const q=tm[s.qid];const t=(q&&q.topic)||"—";topics[t]=topics[t]||[0,0];topics[t][0]+=s.right;topics[t][1]+=s.shown});
+  const exams=att.filter(a=>a.mode==="exam"),examOk=exams.filter(a=>a.passed).length,n24=att.filter(a=>a.score>=TARGET).length;
+  const lvl=[1,2,3].map(l=>{const pool=poolFor(l),at=att.filter(a=>(a.level||1)===l),faced=pool.filter(q=>sm[q.qid]).length,cons=pool.filter(q=>sm[q.qid]&&sm[q.qid].streak>=2).length;
+    return{l,n:pool.length,faced,cons,tests:at.length,avg:avg(at.map(a=>a.score)),best:at.length?Math.max(...at.map(a=>a.score)):null,passed:at.filter(a=>a.passed).length}});
+  const topics={};st.forEach(s=>{const q=tm[s.qid];if(!q)return;const t=q.topic||"—";topics[t]=topics[t]||[0,0];topics[t][0]+=s.right;topics[t][1]+=s.shown});
   const weak=Object.entries(topics).filter(([t,v])=>v[1]>=3).sort((a,b)=>a[1][0]/a[1][1]-b[1][0]/b[1][1]).slice(0,6);
   const cons=st.filter(s=>s.wrong>0&&s.streak<2&&tm[s.qid]).sort((a,b)=>a.streak-b.streak||b.wrong-a.wrong).slice(0,10);
-  const W=300,Hh=90,mx=Math.max(30,...last.map(a=>a.max_score)),pts=last.map((a,i)=>[last.length>1?i*(W-20)/(last.length-1)+10:W/2,Hh-8-(a.score/mx)*(Hh-16)]);
-  const py=Hh-8-(CFG.pass_score/mx)*(Hh-16),pt=Hh-8-(TARGET/mx)*(Hh-16);
+  const last=att.slice(-30),W=300,Hh=90,mx=Math.max(30,...last.map(a=>a.max_score));
+  const X=i=>last.length>1?i*(W-20)/(last.length-1)+10:W/2,Y=v=>Hh-8-(v/mx)*(Hh-16);
+  const lines=[1,2,3].map(l=>{const pts=last.map((a,i)=>[i,a]).filter(([i,a])=>(a.level||1)===l).map(([i,a])=>X(i)+","+Y(a.score));return pts.length>1?`<polyline fill="none" stroke="${COL[l]}" stroke-width="2" points="${pts.join(" ")}"/>`:""}).join("");
+  const dots=last.map((a,i)=>`<circle cx="${X(i)}" cy="${Y(a.score)}" r="3.5" fill="${COL[a.level||1]}"/>`).join("");
+  const sc=last.map(a=>a.score);let trend="Servono almeno 4 test per vedere l'andamento.";
+  if(att.length>=4){const all=att.map(a=>a.score),k=Math.min(5,Math.floor(all.length/2)),nw=avg(all.slice(-k)),od=avg(all.slice(-2*k,-k)),d=nw-od;trend=`Ultimi ${k} test: media ${nw.toFixed(1)} · ${k} precedenti: ${od.toFixed(1)} → ${d>0.5?"in miglioramento ↑":d<-0.5?"in calo ↓":"stabile →"}`}
   app.innerHTML=`<h1>La mia preparazione</h1><p class="mu">${esc(student)}</p>
   <div class="grid2"><div class="kpi"><b>${att.length}</b><span class="mu">test completati</span></div><div class="kpi"><b>${tot?Math.round(rt/tot*100)+"%":"—"}</b><span class="mu">risposte corrette</span></div>
-  <div class="kpi"><b>${st.length}<span class="mu" style="font-size:14px"> / ${BANK.length}</span></b><span class="mu">domande diverse affrontate</span></div><div class="kpi"><b>${att.length?att[att.length-1].score+"/"+att[att.length-1].max_score:"—"}</b><span class="mu">ultimo punteggio</span></div></div>
-  <div class="card"><h2>Andamento punteggi</h2>${last.length?`<svg viewBox="0 0 ${W} ${Hh}" width="100%"><line x1="0" x2="${W}" y1="${py}" y2="${py}" stroke="#16a34a" stroke-dasharray="4 3"/><text x="${W-2}" y="${py-3}" font-size="9" text-anchor="end" fill="#16a34a">soglia ${CFG.pass_score}</text><line x1="0" x2="${W}" y1="${pt}" y2="${pt}" stroke="#f59e0b" stroke-dasharray="4 3"/><text x="${W-2}" y="${pt-3}" font-size="9" text-anchor="end" fill="#b45309">obiettivo ${TARGET}</text>${pts.length>1?`<polyline fill="none" stroke="#2f5bea" stroke-width="2" points="${pts.map(p=>p.join(",")).join(" ")}"/>`:""}${pts.map((p,i)=>`<circle cx="${p[0]}" cy="${p[1]}" r="3.5" fill="#2f5bea"/>`).join("")}</svg>`:`<div class="mu">Nessun test completato.</div>`}<div class="mu">${esc(trend)}</div>
-  ${last.slice().reverse().slice(0,8).map(a=>`<div class="row mu"><span>${new Date(a.submitted_at).toLocaleDateString("it-IT")} · ${esc((MODES[a.mode]||{name:a.mode}).name)}</span><b class="${a.passed?"pass":"fail"}">${a.score}/${a.max_score}</b></div>`).join("")}</div>
+  <div class="kpi"><b>${st.length}<span class="mu" style="font-size:14px"> / ${BANK.length}</span></b><span class="mu">domande diverse affrontate</span></div><div class="kpi"><b>${examOk}<span class="mu" style="font-size:14px"> / ${exams.length}</span></b><span class="mu">simulazioni reali superate (≥${CFG.pass_score})</span></div>
+  <div class="kpi"><b>${att.length?att[att.length-1].score+"/"+att[att.length-1].max_score:"—"}</b><span class="mu">ultimo punteggio</span></div><div class="kpi"><b>${n24}</b><span class="mu">test con almeno ${TARGET}/30 (obiettivo)</span></div></div>
+  <div class="card"><h2>Livelli</h2>${lvl.map(v=>`<div style="margin:8px 0"><div class="row"><b style="color:${COL[v.l]}">${LEVELS[v.l]}</b><span class="mu">${v.n} domande</span></div>
+    <div class="hb"><i style="width:${v.n?Math.round(v.faced/v.n*100):0}%;background:${COL[v.l]}"></i></div>
+    <div class="mu">Affrontate ${v.faced}/${v.n} (${v.n?Math.round(v.faced/v.n*100):0}%) · consolidate ${v.cons} · ${v.tests} test${v.tests?` · media ${v.avg.toFixed(1)}/30 · migliore ${v.best}/30 · superati ${v.passed}`:""}</div></div>`).join("")}
+    <div class="mu" style="margin-top:8px">La copertura indica quante domande hai già affrontato: non è una probabilità di superare l'esame.</div></div>
+  <div class="card"><h2>Andamento punteggi</h2>${last.length?`<svg viewBox="0 0 ${W} ${Hh}" width="100%"><line x1="0" x2="${W}" y1="${Y(CFG.pass_score)}" y2="${Y(CFG.pass_score)}" stroke="#16a34a" stroke-dasharray="4 3"/><text x="${W-2}" y="${Y(CFG.pass_score)-3}" font-size="9" text-anchor="end" fill="#16a34a">soglia ${CFG.pass_score}</text><line x1="0" x2="${W}" y1="${Y(TARGET)}" y2="${Y(TARGET)}" stroke="#f59e0b" stroke-dasharray="4 3"/><text x="${W-2}" y="${Y(TARGET)-3}" font-size="9" text-anchor="end" fill="#b45309">obiettivo ${TARGET}</text>${lines}${dots}</svg>
+    <div class="mu"><span class="lg" style="background:${COL[1]};margin-left:0"></span>Livello 1<span class="lg" style="background:${COL[2]}"></span>Livello 2<span class="lg" style="background:${COL[3]}"></span>Livello 3</div>`:`<div class="mu">Nessun test completato.</div>`}<div class="mu" style="margin-top:4px">${esc(trend)}</div>
+  ${att.slice().reverse().slice(0,8).map(a=>`<div class="row mu"><span>${new Date(a.submitted_at).toLocaleDateString("it-IT")} · ${esc((MODES[a.mode]||{name:a.mode}).name)} · L${a.level||1}</span><b class="${a.passed?"pass":"fail"}">${a.score}/${a.max_score}</b></div>`).join("")}</div>
   <div class="card"><h2>Argomenti più deboli</h2>${weak.length?weak.map(([t,v])=>{const p=Math.round(v[0]/v[1]*100);return `<div class="row"><span>${esc(t)}</span><b>${p}% <span class="mu">(${v[1]})</span></b></div><div class="hb"><i style="width:${p}%;background:${p<50?"#dc2626":p<75?"#f59e0b":"#16a34a"}"></i></div>`}).join(""):`<div class="mu">Servono più risposte per argomento (minimo 3).</div>`}</div>
   <div class="card"><h2>Da consolidare</h2>${cons.length?cons.map(s=>`<div style="margin:8px 0"><div style="font-size:14px">${esc(tm[s.qid].text.slice(0,140))}${tm[s.qid].text.length>140?"…":""}</div><div class="mu">${s.wrong} errori su ${s.shown} · serie corrette ${s.streak}</div></div>`).join(""):`<div class="mu">Nessuna domanda da consolidare.</div>`}</div>
   <div class="card"><button class="btn" id="go">Nuovo test · ${MODES.adaptive.name}</button><div class="sp"></div><button class="btn ghost" id="hm">Home</button></div>`;
-  $("#go").onclick=()=>startTest("adaptive",student);$("#hm").onclick=home;scrollTo(0,0);
+  $("#go").onclick=()=>startTest("adaptive",student,LV);$("#hm").onclick=home;scrollTo(0,0);
 }
 home();
 </script>
