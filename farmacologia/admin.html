@@ -73,9 +73,11 @@ function norm(raw){
     let v=String(pk(x,"validation","validazione","stato_validazione","status")||"preliminary").toLowerCase().trim().replace(/[\s-]+/g,"_");
     v=VAL[v];if(!v)errs.push(`${qid||w}: validation non riconosciuta`);
     const num=(...kk)=>{const z=pk(x,...kk);if(z===undefined)return null;const n=Number(String(z).replace(",","."));return isNaN(n)?null:n};
+    let ml=pk(x,"min_level","livello_minimo","livello");ml=ml===undefined?null:parseInt(ml,10);if(ml!==null&&!(ml>=1&&ml<=3))errs.push(`${qid||w}: min_level deve essere 1, 2 o 3`);
+    let ar=pk(x,"archived","archiviata");ar=ar===undefined?null:(ar===true||String(ar).toLowerCase()==="true");
     let sh=pk(x,"shuffle","shuffle_ok","randomizza_alternative");
     if(sh===undefined)sh=!(Array.isArray(op)&&(op.some(z=>REF.test(String(z)))||/\b(risposte?|opzion[ei]|alternativ[ae])\s+[a-d]\b/i.test(String(question||""))));
-    out.push({qid,question,options:op,correct:k,explanation:pk(x,"explanation","spiegazione","spiegazione_didattica")||"",topic:pk(x,"topic","argomento")||"",frequency:num("frequency","frequenza","frequenza_storica"),weight:num("weight","peso","peso_estrazione"),validation:v,source:pk(x,"source","provenienza","fonte")||"",dup_group:pk(x,"dup_group","gruppo_duplicati","duplicate_group")||"",shuffle_ok:!!sh});
+    out.push({qid,question,options:op,correct:k,explanation:pk(x,"explanation","spiegazione","spiegazione_didattica")||"",topic:pk(x,"topic","argomento")||"",frequency:num("frequency","frequenza","frequenza_storica"),weight:num("weight","peso","peso_estrazione"),validation:v,source:pk(x,"source","provenienza","fonte")||"",dup_group:pk(x,"dup_group","gruppo_duplicati","duplicate_group")||"",shuffle_ok:!!sh,min_level:ml,archived:ar});
   });
   if(errs.length)throw new Error(errs.slice(0,10).join("; ")+(errs.length>10?` … (+${errs.length-10})`:""));
   return out;
@@ -92,26 +94,26 @@ const isTestQ=q=>/^TEST-/.test(q.qid);
 async function loadBank(){BANKROWS=(await rpc("quiz_admin_bank",{})).filter(q=>!isTestQ(q));
   const c={};BANKROWS.forEach(q=>c[q.validation]=(c[q.validation]||0)+1);
   const tp={};BANKROWS.forEach(q=>{const t=q.topic||"—";tp[t]=tp[t]||{n:0,v:0};tp[t].n++;if(q.validation==="validated")tp[t].v++});
-  const lab={validated:"validate",preliminary:"preliminari",review:"da rivedere",rejected:"scartate"};
-  $("#bank").innerHTML=BANKROWS.length?`<p><b>${BANKROWS.length}</b> domande · ${Object.keys(lab).map(k=>`${c[k]||0} ${lab[k]}`).join(" · ")}<br><span class="mu">Senza spiegazione: ${BANKROWS.filter(q=>!q.explanation).length} · senza frequenza/peso: ${BANKROWS.filter(q=>q.frequency==null&&q.weight==null).length}</span></p><table><tr><th>Argomento</th><th>Domande</th><th>Validate</th></tr>${Object.entries(tp).sort((a,b)=>b[1].n-a[1].n).map(([t,v])=>`<tr><td>${esc(t)}</td><td>${v.n}</td><td>${v.v}</td></tr>`).join("")}</table>`:"Banca vuota: importa il JSON di ChatGPT."}
+  const use=BANKROWS.filter(q=>q.validation==="validated"&&!q.archived);const lab={validated:"validate",preliminary:"preliminari",review:"da rivedere",rejected:"scartate"};
+  $("#bank").innerHTML=BANKROWS.length?`<p><b>${BANKROWS.length}</b> domande · ${Object.keys(lab).map(k=>`${c[k]||0} ${lab[k]}`).join(" · ")}<br><span class="mu">Senza spiegazione: ${BANKROWS.filter(q=>!q.explanation).length} · senza frequenza/peso: ${BANKROWS.filter(q=>q.frequency==null&&q.weight==null).length}</span></p><p><b>Utilizzabili per livello</b> (validate, non archiviate, cumulativo): ${[1,2,3].map(l=>`L${l}: <b>${use.filter(q=>q.min_level<=l).length}</b>`).join(" · ")} &nbsp;<span class="mu">(archiviate/escluse: ${BANKROWS.length-use.length})</span></p><table><tr><th>Argomento</th><th>Domande</th><th>Validate</th></tr>${Object.entries(tp).sort((a,b)=>b[1].n-a[1].n).map(([t,v])=>`<tr><td>${esc(t)}</td><td>${v.n}</td><td>${v.v}</td></tr>`).join("")}</table>`:"Banca vuota: importa il JSON di ChatGPT."}
 $("#rb").onclick=loadBank;
 
 /* ---- risultati ---- */
 const isTestS=a=>/^\s*test/i.test(a.student||"");
 async function loadAtt(){ALL=await rpc("quiz_admin_attempts",{});ATT=ALL.filter(a=>!isTestS(a));
-  $("#att").innerHTML=(ATT.length?`<table><tr><th>Data</th><th>Modalità</th><th>Nome</th><th>Punti</th><th>Tempo</th><th></th></tr>`+ATT.map((a,i)=>`<tr><td>${new Date(a.submitted_at).toLocaleString("it-IT")}</td><td>${esc(a.mode||a.simulation_id)}</td><td>${esc(a.student)}</td><td class="${a.passed?"ok":"ko"}">${a.score}/${a.max_score}</td><td>${Math.round(a.seconds_spent/60)}'</td><td><button data-i="${i}">Copia</button></td></tr>`).join("")+"</table>":"Nessun tentativo ancora.")+(ALL.length-ATT.length?` <span class=mu>(${ALL.length-ATT.length} di test nascosti: nomi che iniziano per “test”)</span>`:"");
+  $("#att").innerHTML=(ATT.length?`<table><tr><th>Data</th><th>Modalità</th><th>Liv.</th><th>Nome</th><th>Punti</th><th>Tempo</th><th></th></tr>`+ATT.map((a,i)=>`<tr><td>${new Date(a.submitted_at).toLocaleString("it-IT")}</td><td>${esc(a.mode||a.simulation_id)}</td><td>${a.level}</td><td>${esc(a.student)}</td><td class="${a.passed?"ok":"ko"}">${a.score}/${a.max_score}</td><td>${Math.round(a.seconds_spent/60)}'</td><td><button data-i="${i}">Copia</button></td></tr>`).join("")+"</table>":"Nessun tentativo ancora.")+(ALL.length-ATT.length?` <span class=mu>(${ALL.length-ATT.length} di test nascosti: nomi che iniziano per “test”)</span>`:"");
   document.querySelectorAll("#att button").forEach(b=>b.onclick=()=>copy(txt([ATT[+b.dataset.i]]),b))}
-const txt=l=>"RISULTATI SIMULAZIONI D'ESAME (JSON) — analizza gli errori per argomento e prepara le prossime domande.\n"+JSON.stringify(l.map(a=>a.payload),null,1);
+const txt=l=>"RISULTATI SIMULAZIONI D'ESAME (JSON) — analizza gli errori per argomento e prepara le prossime domande.\n"+JSON.stringify(l.map(a=>Object.assign({level:a.level},a.payload)),null,1);
 async function copy(t,b){try{await navigator.clipboard.writeText(t);b.textContent="Copiato ✓"}catch(e){const ta=document.createElement("textarea");ta.value=t;document.body.appendChild(ta);ta.select();document.execCommand("copy");ta.remove();b.textContent="Copiato ✓"}}
 $("#ref").onclick=loadAtt;$("#cpall").onclick=e=>copy(txt(ATT),e.target);
 function dl(name,mime,data){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data],{type:mime}));a.download=name;a.click()}
-$("#dj").onclick=()=>dl("risultati-farmacologia.json","application/json",JSON.stringify(ATT.map(a=>a.payload),null,1));
-$("#dc").onclick=()=>{const rows=[["attempt_id","modalita","data","nome","tempo_s","punteggio","max","superata","n","qid","argomento","domanda","opzioni","risposta","corretta","esito"]];ATT.forEach(a=>(a.payload.items||[]).forEach(x=>rows.push([a.id,a.mode,a.submitted_at,a.student,a.seconds_spent,a.score,a.max_score,a.passed,x.n,x.qid||"",x.topic,x.question,x.options.join(" | "),x.selected||"",x.correct,x.outcome])));
+$("#dj").onclick=()=>dl("risultati-farmacologia.json","application/json",JSON.stringify(ATT.map(a=>Object.assign({level:a.level},a.payload)),null,1));
+$("#dc").onclick=()=>{const rows=[["attempt_id","modalita","livello","data","nome","tempo_s","punteggio","max","superata","n","qid","argomento","domanda","opzioni","risposta","corretta","esito"]];ATT.forEach(a=>(a.payload.items||[]).forEach(x=>rows.push([a.id,a.mode,a.level,a.submitted_at,a.student,a.seconds_spent,a.score,a.max_score,a.passed,x.n,x.qid||"",x.topic,x.question,x.options.join(" | "),x.selected||"",x.correct,x.outcome])));
 dl("risultati-farmacologia.csv","text/csv","﻿"+rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\n"))};
 async function answers(){return (await rpc("quiz_admin_answers",{})).filter(a=>!/^test/i.test(a.student)&&!/^TEST-/.test(a.qid))}
 function agg(ans,keyf){const m={};ans.forEach(a=>{const k=keyf(a);const o=m[k]=m[k]||{shown:0,right:0,wrong:0,last:""};o.shown++;a.correct?o.right++:o.wrong++;if(a.answered_at>o.last)o.last=a.answered_at});return m}
 $("#cpbank").onclick=async e=>{const ans=await answers(),m=agg(ans,a=>a.qid);
-  const out=BANKROWS.map(q=>({id:q.qid,text:q.question,options:q.options,correct:"ABCD"[q.correct],explanation:q.explanation,topic:q.topic,frequency:q.frequency,weight:q.weight,validation:q.validation,source:q.source,dup_group:q.dup_group,shuffle:q.shuffle_ok,stats:m[q.qid]?{shown:m[q.qid].shown,right:m[q.qid].right,wrong:m[q.qid].wrong,accuracy:+(m[q.qid].right/m[q.qid].shown).toFixed(2)}:{shown:0,right:0,wrong:0,accuracy:null}}));
+  const out=BANKROWS.map(q=>({id:q.qid,text:q.question,options:q.options,correct:"ABCD"[q.correct],explanation:q.explanation,topic:q.topic,frequency:q.frequency,weight:q.weight,validation:q.validation,source:q.source,dup_group:q.dup_group,shuffle:q.shuffle_ok,min_level:q.min_level,archived:q.archived,stats:m[q.qid]?{shown:m[q.qid].shown,right:m[q.qid].right,wrong:m[q.qid].wrong,accuracy:+(m[q.qid].right/m[q.qid].shown).toFixed(2)}:{shown:0,right:0,wrong:0,accuracy:null}}));
   copy("BANCA DOMANDE CON STATISTICHE DI RISPOSTA (JSON, formato di importazione + campo stats)\n"+JSON.stringify({questions:out},null,1),e.target)};
 $("#cplearn").onclick=async e=>{const ans=await answers(),m=agg(ans,a=>a.student+"|"+a.qid);
   const out=Object.entries(m).map(([k,v])=>{const[s,q]=k.split("|");return{student:s,qid:q,shown:v.shown,right:v.right,wrong:v.wrong,last_answer:v.last}});
